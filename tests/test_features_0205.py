@@ -471,6 +471,59 @@ class Features0205Tests(FlatGraphTests):
             h.organize(self.root)
             mock_obj_org.assert_called_with(self.root)
 
+    def test_organize_replaces_lopimportcam_with_obj_camera(self):
+        obj = Node(None, 'objnet', 'obj')
+        old_node = h.hou.node
+        def mock_node(path):
+            if path == '/obj':
+                return obj
+            if path.startswith('/obj/'):
+                name = path.split('/')[-1]
+                for c in obj.children():
+                    if c.name() == name:
+                        return c
+            return old_node(path)
+
+        cat = Mock()
+        with patch.object(h.hou, 'node', side_effect=mock_node), \
+             patch.object(h.hou, 'objNodeTypeCategory', return_value=cat, create=True):
+            shot = h.load(self.root).shots[0]
+            owner = h._read(self.root).id
+
+            # 1. Simulate an existing lopimportcam for shot 1
+            old_lop = obj.createNode('lopimportcam', 'old_lop_cam')
+            old_lop.type = lambda: SimpleNamespace(name=lambda: 'lopimportcam')
+            old_lop.setUserData(h.OWNER, owner)
+            old_lop.setUserData(h.ROLE, 'obj_mirror:' + shot.id)
+
+            # 2. Simulate a native OBJ camera created or selected for shot 1
+            cam = obj.createNode('cam', 'cam_shot_01')
+            cam.type = lambda: SimpleNamespace(name=lambda: 'cam', category=lambda: cat)
+            cam.parms = {'focal': Parm('focal'), 'aperture': Parm('aperture')}
+
+            p = h.load(self.root)
+            p.shots[0].obj_camera = cam.path()
+            h.save(self.root, p)
+
+            # 3. Run obj_workspace.organize(self.root)
+            obj_workspace.organize(self.root)
+
+            # 4. Verify old lopimportcam was destroyed
+            self.assertTrue(old_lop.destroyed)
+
+            # 5. Verify native OBJ camera was renamed, tagged with owner and role
+            self.assertEqual(cam.name(), 'Shot_01_A')
+            self.assertEqual(cam.userData(h.OWNER), owner)
+            self.assertEqual(cam.userData(h.ROLE), 'obj_mirror:' + shot.id)
+
+            # 6. Verify network box contains the OBJ camera in active items at row 0
+            box_name = self.root.userData('soulshot.obj_box')
+            self.assertIsNotNone(box_name)
+            box = obj.findNetworkBox(box_name)
+            self.assertIsNotNone(box)
+            self.assertIn(cam, box.items())
+            self.assertNotIn(old_lop, box.items())
+
     def test_previews_section_color_is_grey(self):
         from soulshot import theme
         preview_rgb = theme.frame_color('preview')
