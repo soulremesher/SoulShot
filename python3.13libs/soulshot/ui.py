@@ -535,6 +535,127 @@ class CameraExportDialog(QtWidgets.QDialog):
             self.accept()
 
 
+class CameraChooserDialog(QtWidgets.QDialog):
+    """Qt-native OBJ camera picker that avoids Houdini modal-grab deadlocks."""
+    def __init__(self, parent, current_path=""):
+        super().__init__(parent)
+        self.selected_path = None
+        ui_style.install(self)
+        self.setWindowTitle("Select OBJ Camera")
+        self.resize(500, 420)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 16)
+        layout.setSpacing(12)
+        
+        dialog_heading(layout, "Select Camera", "Choose an OBJ camera node from /obj.")
+        
+        self.search = QtWidgets.QLineEdit()
+        self.search.setPlaceholderText("Filter cameras by name or path...")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._filter_cameras)
+        layout.addWidget(self.search)
+        
+        self.tree = QtWidgets.QTreeWidget()
+        self.tree.setHeaderLabels(["Camera", "Path", "Type"])
+        self.tree.setRootIsDecorated(False)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.itemClicked.connect(self._on_item_clicked)
+        self.tree.itemDoubleClicked.connect(self._on_double_click)
+        self.tree.itemSelectionChanged.connect(self._on_selection_changed)
+        layout.addWidget(self.tree, 1)
+        
+        self.info_label = QtWidgets.QLabel()
+        self.info_label.setWordWrap(True)
+        layout.addWidget(self.info_label)
+        
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel
+        )
+        self.ok_btn = buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
+        self.ok_btn.setText("Select Camera")
+        self.ok_btn.setEnabled(False)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        ui_style.dialog_buttons(buttons)
+        
+        self._populate(current_path)
+
+    def _populate(self, current_path):
+        self.tree.clear()
+        obj = hou.node('/obj')
+        cameras = []
+        if obj is not None:
+            candidates = list(obj.allSubChildren()) if hasattr(obj, 'allSubChildren') else list(obj.children())
+            for n in candidates:
+                try:
+                    category = n.type().category() if hasattr(n.type(), 'category') else None
+                    is_obj = category == hou.objNodeTypeCategory() if hasattr(hou, 'objNodeTypeCategory') else True
+                    if is_obj:
+                        has_focal = n.parm('focal') is not None
+                        has_aperture = n.parm('aperture') is not None
+                        tname = n.type().name().lower() if hasattr(n.type(), 'name') else ''
+                        if (tname == 'cam' or (has_focal and has_aperture)) and 'lopimport' not in tname:
+                            cameras.append(n)
+                except Exception:
+                    continue
+        
+        cameras.sort(key=lambda c: c.path() if hasattr(c, 'path') else c.name())
+        
+        if not cameras:
+            self.info_label.setText("No cameras found under /obj. Create an OBJ Camera node first.")
+            return
+            
+        selected_item = None
+        for cam in cameras:
+            cpath = cam.path() if hasattr(cam, 'path') else f"/obj/{cam.name()}"
+            tname = cam.type().name() if hasattr(cam.type(), 'name') else 'cam'
+            item = QtWidgets.QTreeWidgetItem([cam.name(), cpath, tname])
+            item.setData(0, QtCore.Qt.ItemDataRole.UserRole, cpath)
+            self.tree.addTopLevelItem(item)
+            if cpath == current_path:
+                selected_item = item
+                
+        self.tree.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.tree.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.tree.header().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        
+        if selected_item:
+            self.tree.setCurrentItem(selected_item)
+            self.ok_btn.setEnabled(True)
+            self.selected_path = selected_item.data(0, QtCore.Qt.ItemDataRole.UserRole)
+        elif self.tree.topLevelItemCount() > 0:
+            self.tree.setCurrentItem(self.tree.topLevelItem(0))
+            self.ok_btn.setEnabled(True)
+            self.selected_path = self.tree.topLevelItem(0).data(0, QtCore.Qt.ItemDataRole.UserRole)
+
+    def _filter_cameras(self, text):
+        query = text.strip().lower()
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            matches = query in item.text(0).lower() or query in item.text(1).lower()
+            item.setHidden(not matches)
+
+    def _on_selection_changed(self):
+        items = self.tree.selectedItems()
+        if items and not items[0].isHidden():
+            self.selected_path = items[0].data(0, QtCore.Qt.ItemDataRole.UserRole)
+            self.ok_btn.setEnabled(True)
+        else:
+            self.selected_path = None
+            self.ok_btn.setEnabled(False)
+
+    def _on_item_clicked(self, item, column):
+        if item and not item.isHidden():
+            self.selected_path = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
+            self.ok_btn.setEnabled(True)
+
+    def _on_double_click(self, item, column):
+        if item and not item.isHidden():
+            self.selected_path = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
+            self.accept()
+
+
 class ShotDialog(QtWidgets.QDialog):
     def __init__(self, parent, root, shot, is_new=False):
         super().__init__(parent)
@@ -651,20 +772,11 @@ class ShotDialog(QtWidgets.QDialog):
     @guarded
     def browse_obj_camera(self):
         curr_text = self.obj_camera.text().strip()
-        init_node = hou.node(curr_text) if curr_text else hou.node('/obj')
-        if init_node is None:
-            init_node = hou.node('/obj')
-        cam_filter = getattr(getattr(hou, 'nodeTypeFilter', None), 'ObjCamera', None)
-        kwargs = {}
-        if init_node is not None:
-            kwargs['initial_node'] = init_node
-        if cam_filter is not None:
-            kwargs['node_type_filter'] = cam_filter
-        path = hou.ui.selectNode(**kwargs)
-        if path:
+        dialog = CameraChooserDialog(self, curr_text)
+        if dialog.exec() and dialog.selected_path:
             from .cameras import validate_source
-            validate_source(path)
-            self.obj_camera.setText(path)
+            validate_source(dialog.selected_path)
+            self.obj_camera.setText(dialog.selected_path)
 
     def copy_settings(self):
         global _SETTINGS_CLIPBOARD
@@ -1385,13 +1497,13 @@ class Panel(QtWidgets.QWidget):
             shot_id = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
             self.edit_by_id(shot_id)
             return
-        if not self._refreshing:
-            self._row_activating = True
-            try:
-                self.active.setCurrentIndex(self.active.findData(item.data(0,QtCore.Qt.ItemDataRole.UserRole)))
-            finally:
-                self._row_activating = False
-                self._row_activating = False
+        if column == 0:
+            if not self._refreshing:
+                self._row_activating = True
+                try:
+                    self.active.setCurrentIndex(self.active.findData(item.data(0,QtCore.Qt.ItemDataRole.UserRole)))
+                finally:
+                    self._row_activating = False
 
     def step(self,delta):
         if self.active.count():

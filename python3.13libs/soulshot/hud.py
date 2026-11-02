@@ -23,35 +23,91 @@ class ViewportHUD(QtWidgets.QWidget):
         self.setObjectName("SoulShotViewportHUD")
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setWindowFlags(QtCore.Qt.WindowType.SubWindow | QtCore.Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setWindowFlags(
+            QtCore.Qt.WindowType.Tool
+            | QtCore.Qt.WindowType.FramelessWindowHint
+            | QtCore.Qt.WindowType.WindowDoesNotAcceptFocus
+            | QtCore.Qt.WindowType.NoDropShadowWindowHint
+        )
         self.setFont(QtGui.QFont("Segoe UI", 9))
         self._pill_rect = QtCore.QRectF()
         self._cached_width = 320
         self._cached_height = 28
         self.setFixedHeight(28)
+        self._data = None
         
-        # Track parent resize to stay centered
+        # Track parent and top-level window moves/resizes to stay positioned and visible
         parent_widget.installEventFilter(self)
+        top_win = parent_widget.window()
+        if top_win is not None and top_win is not parent_widget:
+            top_win.installEventFilter(self)
+        try:
+            parent_widget.destroyed.connect(self._on_parent_destroyed)
+        except Exception:
+            pass
+
         h.subscribe(self)
         self.refresh()
 
+    def _on_parent_destroyed(self):
+        try:
+            h.unsubscribe(self)
+        except Exception:
+            pass
+        self.close()
+        self.deleteLater()
+
     def eventFilter(self, watched, event):
-        if watched == self.parentWidget() and event.type() == QtCore.QEvent.Type.Resize:
+        t = event.type()
+        if t in (QtCore.QEvent.Type.Move, QtCore.QEvent.Type.Resize):
             self._update_position()
+        elif t == QtCore.QEvent.Type.Hide:
+            self.hide()
+        elif t == QtCore.QEvent.Type.Show:
+            if self._data:
+                self._update_position()
+                self.show()
+                self.raise_()
+        elif t == QtCore.QEvent.Type.WindowStateChange:
+            if hasattr(watched, 'isMinimized') and watched.isMinimized():
+                self.hide()
+            elif self._data:
+                self._update_position()
+                self.show()
+                self.raise_()
         return super().eventFilter(watched, event)
 
     def _update_position(self):
         parent = self.parentWidget()
-        if parent is not None:
-            pw = parent.width()
-            x = max(10, (pw - self._cached_width) // 2)
-            self.setGeometry(x, 10, self._cached_width, self._cached_height)
+        if parent is None:
+            return
+        if not parent.isVisible():
+            self.hide()
+            return
+        top = parent.window()
+        if top is not None and (not top.isVisible() or top.isMinimized()):
+            self.hide()
+            return
+        pw = parent.width()
+        ph = parent.height()
+        # Bottom placement: floating centered, 32 pixels above the bottom margin
+        local_x = max(10, (pw - self._cached_width) // 2)
+        local_y = max(10, ph - self._cached_height - 32)
+        try:
+            global_pt = parent.mapToGlobal(QtCore.QPoint(local_x, local_y))
+            self.setGeometry(global_pt.x(), global_pt.y(), self._cached_width, self._cached_height)
+        except Exception:
+            self.setGeometry(local_x, local_y, self._cached_width, self._cached_height)
+        self.raise_()
 
     def refresh(self):
         try:
             root = h.scene_root()
-            if root is None or h.scene_loading():
+            if root is None:
                 self.hide()
+                return
+            if h.scene_loading():
                 return
             project = h._read(root)
             if not project.shots or not project.active:
@@ -102,12 +158,14 @@ class ViewportHUD(QtWidgets.QWidget):
             self.setFixedWidth(self._cached_width)
             self._update_position()
             self.show()
+            self.raise_()
             self.update()
         except Exception:
-            self.hide()
+            if not self._data:
+                self.hide()
 
     def paintEvent(self, event):
-        if not hasattr(self, '_data') or not self._data:
+        if not self._data:
             return
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
@@ -180,11 +238,14 @@ class ViewportHUD(QtWidgets.QWidget):
         painter.drawText(QtCore.QPointF(x, y_text), cam_str)
 
     def closeEvent(self, event):
-        h.unsubscribe(self)
+        try:
+            h.unsubscribe(self)
+        except Exception:
+            pass
         super().closeEvent(event)
 
 
-def _on_playbar_event(event_type, frame):
+def _on_playbar_event(*args, **kwargs):
     if _overlays:
         for overlay in list(_overlays.values()):
             try:
@@ -202,11 +263,18 @@ def install():
         viewers = [p for p in hou.ui.paneTabs() if p.type() == hou.paneTabType.SceneViewer]
         for pane in viewers:
             key = pane.name()
-            if key not in _overlays or not _overlays[key].isVisible():
-                qt_win = getattr(pane, 'qtWindow', lambda: None)()
-                if qt_win is not None:
-                    hud = ViewportHUD(pane, qt_win)
-                    _overlays[key] = hud
+            existing = _overlays.get(key)
+            if existing is not None:
+                try:
+                    if existing.parentWidget() is not None:
+                        existing.refresh()
+                        continue
+                except RuntimeError:
+                    pass
+            qt_win = getattr(pane, 'qtWindow', lambda: None)()
+            if qt_win is not None:
+                hud = ViewportHUD(pane, qt_win)
+                _overlays[key] = hud
 
         if not _playbar_cb_registered and hasattr(hou, 'playbar') and hasattr(hou.playbar, 'addEventCallback'):
             try:

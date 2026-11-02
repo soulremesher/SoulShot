@@ -129,9 +129,18 @@ class Features0205Tests(FlatGraphTests):
         # Table selection mode must be NoSelection
         self.assertEqual(panel.table.selectionMode(), QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
         
-        # Click row 2 (Shot_02_A) in column 1 (Frames)
         row2 = panel.table.topLevelItem(2)
-        panel.row_clicked(row2, 1)
+        
+        # Clicking column 1 (Frames), column 2 (Render range), column 3 (Duration), or column 5 (Notes)
+        # must NOT activate row 2
+        for non_activating_col in (1, 2, 3, 5):
+            panel.row_clicked(row2, non_activating_col)
+            self.app.processEvents()
+            self.assertEqual(panel.active.currentData(), s1.id, f"Clicking col {non_activating_col} should not activate shot")
+            self.assertFalse(row2.data(0, ui.ACTIVE_ROLE))
+
+        # Clicking column 0 (Shot name) MUST activate row 2!
+        panel.row_clicked(row2, 0)
         self.app.processEvents()
         
         # Row 2 must now be active!
@@ -259,6 +268,35 @@ class Features0205Tests(FlatGraphTests):
             resolved = obj_workspace.camera_for_shot(self.root, shot.id)
             self.assertEqual(resolved, cam)
 
+    def test_camera_chooser_dialog_populates_and_selects(self):
+        obj = Node(None, 'objnet', 'obj')
+        cat = Mock()
+        cam1 = obj.createNode('cam', 'cam_test_A')
+        cam1.parms = {'focal': Parm('focal'), 'aperture': Parm('aperture')}
+        cam1_type = SimpleNamespace(name=lambda: 'cam', category=lambda: cat)
+        cam1.type = lambda: cam1_type
+        
+        cam2 = obj.createNode('cam', 'cam_test_B')
+        cam2.parms = {'focal': Parm('focal'), 'aperture': Parm('aperture')}
+        cam2_type = SimpleNamespace(name=lambda: 'cam', category=lambda: cat)
+        cam2.type = lambda: cam2_type
+
+        with patch.object(h.hou, 'node', return_value=obj), \
+             patch.object(h.hou, 'objNodeTypeCategory', return_value=cat, create=True):
+            dlg = ui.CameraChooserDialog(None)
+            self.assertEqual(dlg.tree.topLevelItemCount(), 2)
+            
+            # Filter
+            dlg.search.setText('cam_test_B')
+            self.assertTrue(dlg.tree.topLevelItem(0).isHidden())
+            self.assertFalse(dlg.tree.topLevelItem(1).isHidden())
+            
+            # Select
+            dlg.tree.setCurrentItem(dlg.tree.topLevelItem(1))
+            self.assertEqual(dlg.selected_path, '/obj/cam_test_B')
+            self.assertTrue(dlg.ok_btn.isEnabled())
+            dlg.close()
+
     def test_viewport_hud_displays_active_shot_info(self):
         parent_widget = QtWidgets.QWidget()
         parent_widget.resize(800, 600)
@@ -275,11 +313,24 @@ class Features0205Tests(FlatGraphTests):
         self.assertIn('1001', hud_widget._data['range'])
         self.assertIn('1100', hud_widget._data['range'])
         
+        # Test bottom placement: local_y is parent height minus cached height minus 32
+        # In headless offscreen, mapToGlobal may map to (local_x, local_y) or screen coords
+        # Verify geometry y is at the bottom area (within bottom 100 pixels of 600 height)
+        self.assertGreater(hud_widget.geometry().y(), 500)
+        
+        # Test transparent for mouse events (input passthrough to viewport)
+        self.assertTrue(hud_widget.testAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+        
         # Test frame update
         with patch.object(h.hou, 'frame', return_value=1025, create=True):
             hud_widget.refresh()
             self.assertEqual(hud_widget._data['frame'], 'F 1025')
             self.assertEqual(hud_widget._data['local'], '(25/100)')
+            
+        # Test that transient exception during refresh does NOT hide an active HUD
+        with patch.object(h, 'scene_root', side_effect=RuntimeError("transient lock")):
+            hud_widget.refresh()
+            self.assertTrue(hud_widget.isVisible())
         
         hud_widget.close()
 
