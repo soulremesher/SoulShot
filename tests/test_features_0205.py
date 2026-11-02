@@ -183,15 +183,21 @@ class Features0205Tests(FlatGraphTests):
             def show_at(self, pos): pass
             def exec(self): return QtWidgets.QDialog.DialogCode.Accepted
 
-        topnet = h.tagged(self.root, 'topnet')
         all_shots = h.tagged(self.root, 'all_shots')
 
+        editor = Mock()
+        editor.type = Mock(return_value=getattr(h.hou.paneTabType, 'NetworkEditor', 'NetworkEditor'))
+        editor.isCurrentTab = Mock(return_value=True)
+
         with patch('soulshot.radial.NavigationPie', side_effect=MockPie), \
+             patch.object(h.hou, 'ui', SimpleNamespace(paneTabs=lambda: [editor]), create=True), \
              patch('soulshot.ui.focus_node') as mock_focus:
             shortcuts.open_context_wheel()
             self.assertEqual(captured['labels'], ['OBJ', 'Stage', 'Batch'])
             self.assertEqual(captured['icons'], ['obj', 'stage', 'batch'])
-            mock_focus.assert_called_once_with(all_shots, preview=True)
+            # Switching contexts must not focus or select or preview other nodes
+            mock_focus.assert_not_called()
+            editor.setPwd.assert_called_with(all_shots)
 
     def test_table_row_click_activates_shot_without_orange_selection(self):
         panel = ui.Panel()
@@ -434,6 +440,35 @@ class Features0205Tests(FlatGraphTests):
             self.assertEqual(mode, 'comp')
             viewers.show_shot(self.root, s2.id, mode)
             editor.setPwd.assert_called_with(comp2)
+            editor.setCurrentNode.assert_called()
+
+        # In Stage context: activating s2 must navigate editor and set current to s2 settings node
+        settings2 = h.tagged(self.root, 'settings:' + s2.id)
+        editor_stage = Mock()
+        editor_stage.type = Mock(return_value=getattr(h.hou.paneTabType, 'NetworkEditor', 'NetworkEditor'))
+        editor_stage.isCurrentTab = Mock(return_value=True)
+        editor_stage.pwd = Mock(return_value=self.root)
+        with patch.object(h.hou, 'ui', SimpleNamespace(paneTabs=lambda: [editor_stage]), create=True):
+            viewers.show_shot(self.root, s2.id, 'stage')
+            editor_stage.setCurrentNode.assert_called_with(settings2)
+
+        # In OBJ context: activating s2 must navigate editor to s2 camera/animation
+        cam2 = Mock()
+        cam2.position.return_value = (0, 0)
+        obj_root = Mock()
+        editor_obj = Mock()
+        editor_obj.type = Mock(return_value=getattr(h.hou.paneTabType, 'NetworkEditor', 'NetworkEditor'))
+        editor_obj.isCurrentTab = Mock(return_value=True)
+        editor_obj.pwd = Mock(return_value=obj_root)
+        with patch.object(h.hou, 'ui', SimpleNamespace(paneTabs=lambda: [editor_obj]), create=True), \
+             patch('soulshot.obj_workspace.camera_for_shot', return_value=cam2):
+            viewers.show_shot(self.root, s2.id, 'obj')
+            editor_obj.setCurrentNode.assert_called_with(cam2)
+
+    def test_organize_also_organizes_obj_level(self):
+        with patch('soulshot.obj_workspace.organize') as mock_obj_org:
+            h.organize(self.root)
+            mock_obj_org.assert_called_with(self.root)
 
     def test_previews_section_color_is_grey(self):
         from soulshot import theme

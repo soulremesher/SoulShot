@@ -592,7 +592,10 @@ def section_chain(entry, end):
 
 def organize(root):
     from . import graph
-    return graph.organize(root)
+    res = graph.organize(root)
+    from . import obj_workspace
+    obj_workspace.organize(root)
+    return res
 
 
 @construction

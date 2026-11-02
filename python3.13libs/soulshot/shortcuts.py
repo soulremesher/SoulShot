@@ -29,6 +29,8 @@ def open_navigation():
         if popup.selected == len(nav_sections):
             with hou.undos.group('Organize Soul Shot'):
                 h.refresh_project_structure(root)
+                from . import obj_workspace
+                obj_workspace.organize(root)
         else:
             role = roles[popup.selected]
             if shot:
@@ -138,34 +140,43 @@ def open_context_wheel():
         editors = [p for p in getattr(hou.ui, 'paneTabs', lambda: [])() if net_type is not None and getattr(p, 'type', lambda: None)() == net_type] if hasattr(hou, 'ui') else []
         editor = next((p for p in editors if getattr(p, 'isCurrentTab', lambda: False)()), (editors[0] if editors else None))
         if action == 'OBJ':
-            cam_node = None
+            obj_node = getattr(hou, 'node', lambda p: None)('/obj')
+            if editor is not None and obj_node is not None:
+                editor.setIsCurrentTab()
+                editor.setPwd(obj_node)
+            view_type = getattr(getattr(hou, 'paneTabType', None), 'SceneViewer', None)
+            viewers = [p for p in getattr(hou.ui, 'paneTabs', lambda: [])() if view_type is not None and getattr(p, 'type', lambda: None)() == view_type and getattr(p, 'isCurrentTab', lambda: False)()]
+            for v in viewers:
+                if hasattr(v, 'setPwd') and obj_node is not None:
+                    try:
+                        v.setPwd(obj_node)
+                    except Exception:
+                        pass
+        elif action == 'Stage':
+            stage_node = root.parent() if (root is not None and hasattr(root, 'parent') and root.parent() is not None and root.parent().path() != '/') else (getattr(hou, 'node', lambda p: None)('/stage') or root)
+            if editor is not None and stage_node is not None:
+                editor.setIsCurrentTab()
+                editor.setPwd(stage_node)
+            view_type = getattr(getattr(hou, 'paneTabType', None), 'SceneViewer', None)
+            viewers = [p for p in getattr(hou.ui, 'paneTabs', lambda: [])() if view_type is not None and getattr(p, 'type', lambda: None)() == view_type and getattr(p, 'isCurrentTab', lambda: False)()]
+            for v in viewers:
+                if hasattr(v, 'setPwd') and stage_node is not None:
+                    try:
+                        v.setPwd(stage_node)
+                    except Exception:
+                        pass
+        elif action == 'Batch':
+            top_node = None
             try:
-                from . import obj_workspace
-                proj = h.load(root)
-                if proj.active:
-                    cam_node = obj_workspace.camera_for_shot(root, proj.active)
+                top_node = h.tagged(root, 'all_shots')
             except Exception:
                 pass
-            if cam_node is not None:
-                focus_node(cam_node, preview=True)
-            else:
-                obj_node = hou.node('/obj')
-                if obj_node is not None and editor is not None:
-                    editor.setIsCurrentTab()
-                    editor.setPwd(obj_node)
-        elif action == 'Stage':
-            if editor is not None:
+            if top_node is None:
+                from . import graph
+                top_node = graph.optional(root, 'all_shots') or graph.optional(root, 'topnet')
+            if editor is not None and top_node is not None:
                 editor.setIsCurrentTab()
-                editor.setPwd(root)
-            focus_node(root, preview=True)
-        elif action == 'Batch':
-            top_node = h.tagged(root, 'all_shots')
-            if top_node is not None:
-                focus_node(top_node, preview=True)
-            else:
-                topnet = h.tagged(root, 'topnet')
-                if topnet is not None:
-                    focus_node(topnet, preview=True)
+                editor.setPwd(top_node)
     except Exception as exc:
         if hasattr(hou, 'ui') and hasattr(hou.ui, 'displayMessage'):
             hou.ui.displayMessage('Soul Shot: ' + str(exc))

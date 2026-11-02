@@ -376,6 +376,7 @@ def organize(root):
         base.organize(root,root.position()[0])
         from . import obj_workspace
         obj_workspace.sync(root)
+        obj_workspace.organize(root)
         return
     snapshot=connectivity(root)
     groups={}
@@ -457,6 +458,7 @@ def organize(root):
         preview.organize(root)
         from . import obj_workspace
         obj_workspace.sync(root)
+        obj_workspace.organize(root)
         root.setUserData('soulshot.layout_extents',json.dumps(bounds))
         root.setUserData('soulshot.warnings','\n'.join(dict.fromkeys(warnings)))
     finally:

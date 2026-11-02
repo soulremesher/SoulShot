@@ -63,6 +63,12 @@ def working_context():
         value = context(_last_pane)
         if value:
             return value
+
+    # Check comp network editors first! Comp is hosted in NetworkEditor, not SceneViewer.
+    for pane in panes:
+        if getattr(pane, 'type', lambda: None)() == net_type and context(pane) == 'comp':
+            return 'comp'
+
     # A click in the SoulShot panel has no network PWD. The visible scene
     # viewer tells us whether the artist is animating in OBJ or in Solaris.
     for kind in (view_type, net_type):
@@ -80,17 +86,25 @@ def show_shot(root, shot_id, mode):
     """Context-aware shot navigation for the active Network Editor and viewers."""
     from . import houdini as h, graph
 
+    net_type = getattr(getattr(hou, 'paneTabType', None), 'NetworkEditor', None)
+    editors = [p for p in getattr(hou.ui, 'paneTabs', lambda: [])() if net_type is not None and getattr(p, 'type', lambda: None)() == net_type] if hasattr(hou, 'ui') else []
+    visible = [p for p in editors if getattr(p, 'isCurrentTab', lambda: False)()]
+    pane = visible[0] if visible else (editors[0] if editors else None)
+
     if mode == 'comp':
-        net_type = getattr(getattr(hou, 'paneTabType', None), 'NetworkEditor', None)
-        editors = [p for p in getattr(hou.ui, 'paneTabs', lambda: [])() if net_type is not None and getattr(p, 'type', lambda: None)() == net_type] if hasattr(hou, 'ui') else []
-        visible = [p for p in editors if getattr(p, 'isCurrentTab', lambda: False)()]
-        pane = visible[0] if visible else (editors[0] if editors else None)
         comp = graph.optional(root, 'comp:' + shot_id)
         if comp is not None and pane is not None:
-            pane.setPwd(comp)
+            if hasattr(pane, 'setPwd'):
+                pane.setPwd(comp)
             out_node = graph.optional(root, 'comp_output:' + shot_id)
+            if out_node is None:
+                for child in getattr(comp, 'children', lambda: [])():
+                    if getattr(child, 'isDisplayFlagSet', lambda: False)():
+                        out_node = child
+                        break
             if out_node is not None:
-                pane.setCurrentNode(out_node)
+                if hasattr(pane, 'setCurrentNode'):
+                    pane.setCurrentNode(out_node)
                 try:
                     pane.setVisibleBounds(hou.BoundingRect(
                         out_node.position() - hou.Vector2((6, 4)),
@@ -101,6 +115,26 @@ def show_shot(root, shot_id, mode):
         return
 
     if mode == 'obj':
+        from . import obj_workspace
+        target = obj_workspace.camera_for_shot(root, shot_id)
+        if target is None:
+            target = graph.optional(root, 'obj_animation:' + shot_id) or graph.optional(root, 'obj_mirror:' + shot_id)
+        if target is not None and pane is not None:
+            obj_node = getattr(hou, 'node', lambda p: None)('/obj')
+            if obj_node is not None and hasattr(pane, 'pwd') and pane.pwd() != obj_node:
+                try:
+                    pane.setPwd(obj_node)
+                except Exception:
+                    pass
+            if hasattr(pane, 'setCurrentNode'):
+                pane.setCurrentNode(target)
+            try:
+                pane.setVisibleBounds(hou.BoundingRect(
+                    target.position() - hou.Vector2((6, 4)),
+                    target.position() + hou.Vector2((6, 4))
+                ))
+            except Exception:
+                pass
         return
 
     if mode == 'stage':
@@ -110,4 +144,19 @@ def show_shot(root, shot_id, mode):
                 node.setDisplayFlag(True)
             if hasattr(node, 'isCurrent') and (not node.isCurrent() or not node.isSelected()):
                 node.setCurrent(True, clear_all_selected=True)
+            if pane is not None:
+                if hasattr(pane, 'pwd') and hasattr(node, 'parent') and pane.pwd() != node.parent():
+                    try:
+                        pane.setPwd(node.parent())
+                    except Exception:
+                        pass
+                if hasattr(pane, 'setCurrentNode'):
+                    pane.setCurrentNode(node)
+                try:
+                    pane.setVisibleBounds(hou.BoundingRect(
+                        node.position() - hou.Vector2((6, 4)),
+                        node.position() + hou.Vector2((6, 4))
+                    ))
+                except Exception:
+                    pass
         return

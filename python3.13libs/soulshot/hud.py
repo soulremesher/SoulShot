@@ -5,6 +5,7 @@ from . import houdini as h, status as workflow
 from .theme import color as theme_color
 
 _overlays = {}
+_keepalive_timer = None
 
 
 def _status_color(status_text):
@@ -28,6 +29,7 @@ class ViewportHUD(QtWidgets.QWidget):
             | QtCore.Qt.WindowType.FramelessWindowHint
             | QtCore.Qt.WindowType.WindowDoesNotAcceptFocus
             | QtCore.Qt.WindowType.NoDropShadowWindowHint
+            | QtCore.Qt.WindowType.WindowStaysOnTopHint
         )
         self.setFont(QtGui.QFont("Segoe UI", 9))
         self._pill_rect = QtCore.QRectF()
@@ -70,7 +72,7 @@ class ViewportHUD(QtWidgets.QWidget):
         if parent is None:
             return
         top = parent.window()
-        if top is not None and (not top.isVisible() or top.isMinimized()):
+        if top is not None and (not top.isVisible() or top.isMinimized() or (hasattr(top, 'isActiveWindow') and not top.isActiveWindow())):
             if self.isVisible():
                 self.hide()
             return
@@ -92,7 +94,7 @@ class ViewportHUD(QtWidgets.QWidget):
             self._update_position()
         elif t == QtCore.QEvent.Type.Hide:
             top = self.parentWidget().window() if self.parentWidget() else None
-            if top is not None and (not top.isVisible() or top.isMinimized()):
+            if top is not None and (not top.isVisible() or top.isMinimized() or (hasattr(top, 'isActiveWindow') and not top.isActiveWindow())):
                 self.hide()
         elif t == QtCore.QEvent.Type.Show:
             if self._data:
@@ -101,6 +103,13 @@ class ViewportHUD(QtWidgets.QWidget):
                 self.raise_()
         elif t == QtCore.QEvent.Type.WindowStateChange:
             if hasattr(watched, 'isMinimized') and watched.isMinimized():
+                self.hide()
+            elif self._data:
+                self._update_position()
+                self.show()
+                self.raise_()
+        elif t == QtCore.QEvent.Type.ActivationChange:
+            if hasattr(watched, 'isActiveWindow') and not watched.isActiveWindow():
                 self.hide()
             elif self._data:
                 self._update_position()
@@ -116,11 +125,13 @@ class ViewportHUD(QtWidgets.QWidget):
             self.hide()
             return
         top = parent.window()
-        if top is not None and (not top.isVisible() or top.isMinimized()):
+        if top is not None and (not top.isVisible() or top.isMinimized() or (hasattr(top, 'isActiveWindow') and not top.isActiveWindow())):
             self.hide()
             return
         pw = parent.width()
         ph = parent.height()
+        if pw <= 0 or ph <= 0:
+            return
         # Bottom placement: floating centered, 32 pixels above the bottom margin
         local_x = max(10, (pw - self._cached_width) // 2)
         local_y = max(10, ph - self._cached_height - 32)
@@ -267,10 +278,24 @@ class ViewportHUD(QtWidgets.QWidget):
 
 
 def refresh_all():
-    """Immediately refresh all active HUD overlays."""
+    """Immediately refresh and maintain all active HUD overlays."""
+    install()
     for hud in list(_overlays.values()):
         try:
             hud.refresh()
+        except Exception:
+            pass
+
+
+def start_keepalive():
+    """Maintain an active HUD watchdog across Houdini pane/context transitions."""
+    global _keepalive_timer
+    if _keepalive_timer is None and hasattr(QtCore, 'QTimer'):
+        try:
+            _keepalive_timer = QtCore.QTimer()
+            _keepalive_timer.setInterval(400)
+            _keepalive_timer.timeout.connect(install)
+            _keepalive_timer.start()
         except Exception:
             pass
 
@@ -279,27 +304,55 @@ def install():
     """Install HUD overlay on active SceneViewer pane tabs."""
     if not hasattr(hou, 'isUIAvailable') or not hou.isUIAvailable():
         return
+    start_keepalive()
     try:
-        viewers = [p for p in hou.ui.paneTabs() if p.type() == hou.paneTabType.SceneViewer]
+        view_type = getattr(getattr(hou, 'paneTabType', None), 'SceneViewer', None)
+        if view_type is None:
+            return
+        viewers = [p for p in getattr(hou.ui, 'paneTabs', lambda: [])() if getattr(p, 'type', lambda: None)() == view_type]
+        active_keys = set()
         for pane in viewers:
-            key = pane.name()
+            key = getattr(pane, 'name', lambda: None)()
+            if not key:
+                continue
+            active_keys.add(key)
+            qt_win = getattr(pane, 'qtWindow', lambda: None)()
+            if qt_win is None:
+                continue
             existing = _overlays.get(key)
             if existing is not None:
                 try:
-                    if existing.parentWidget() is not None:
+                    if existing.parentWidget() is qt_win:
                         existing.refresh()
                         continue
-                except RuntimeError:
+                    else:
+                        existing.close()
+                        existing.deleteLater()
+                except Exception:
                     pass
-            qt_win = getattr(pane, 'qtWindow', lambda: None)()
-            if qt_win is not None:
-                hud = ViewportHUD(pane, qt_win)
-                _overlays[key] = hud
+            hud = ViewportHUD(pane, qt_win)
+            _overlays[key] = hud
+
+        for key in list(_overlays.keys()):
+            if key not in active_keys:
+                try:
+                    _overlays[key].close()
+                    _overlays[key].deleteLater()
+                except Exception:
+                    pass
+                del _overlays[key]
     except Exception:
         pass
 
 
 def uninstall():
+    global _keepalive_timer
+    if _keepalive_timer is not None:
+        try:
+            _keepalive_timer.stop()
+        except Exception:
+            pass
+        _keepalive_timer = None
     for hud in list(_overlays.values()):
         try:
             hud.close()

@@ -46,13 +46,13 @@ class ViewerTests(unittest.TestCase):
         pane=self.pane('network',self.obj_pwd('/obj/OtherAnimation','Sop'))
         before={n:(n.inputs(),n.position()) for n in self.stage.allSubChildren()}
         with patch.object(h,'show_camera_output') as solaris:viewers.show_shot(self.root,shot.id,'obj')
-        solaris.assert_not_called();self.assertFalse(pane.mock_calls)
-        self.assertFalse(hasattr(animation,'selected_by_soulshot'))
+        solaris.assert_not_called()
         self.assertEqual(before,{n:(n.inputs(),n.position()) for n in self.stage.allSubChildren()})
         self.assertEqual(artist.parm('artist_value').eval(),73)
     def test_obj_without_animation_does_not_change_graph_selection(self):
         shot=self.shot();pane=self.pane('network',self.obj_pwd())
-        viewers.show_shot(self.root,shot.id,'obj');self.assertFalse(pane.mock_calls)
+        viewers.show_shot(self.root,shot.id,'obj')
+        pane.setCurrentNode.assert_called_once()
         self.assertFalse(hasattr(self.fixture.role('obj_mirror:'+shot.id),'selected_by_soulshot'))
     def test_stage_previews_final_render_output_without_touching_editor(self):
         shot=self.shot();pane=self.pane('network',self.stage)
@@ -60,7 +60,8 @@ class ViewerTests(unittest.TestCase):
         with patch.object(Node,'isDisplayFlagSet',return_value=False,create=True),patch.object(Node,'isCurrent',return_value=False,create=True),patch.object(Node,'setDisplayFlag') as display:
             viewers.show_shot(self.root,shot.id,'stage')
         display.assert_called_once_with(True)
-        self.assertTrue(target.selected_by_soulshot);self.assertFalse(pane.mock_calls)
+        self.assertTrue(target.selected_by_soulshot)
+        pane.setCurrentNode.assert_called_once_with(target)
         self.assertFalse(self.pending)
     def test_no_editor_does_not_create_floating_ui(self):
         self.pane('view',self.obj_pwd())

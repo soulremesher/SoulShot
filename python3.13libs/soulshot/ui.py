@@ -1659,6 +1659,8 @@ class Panel(QtWidgets.QWidget):
     def organize_nodes(self):
         with hou.undos.group('Organize Soul Shot'):
             h.refresh_project_structure(self.root())
+            from . import obj_workspace
+            obj_workspace.organize(self.root())
         self.message.setText(self.root().userData('soulshot.warnings') or 'Aligned shot columns and restored section boundaries.')
 
     def closeEvent(self,event):
