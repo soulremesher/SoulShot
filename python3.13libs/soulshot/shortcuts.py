@@ -166,17 +166,36 @@ def open_context_wheel():
                     except Exception:
                         pass
         elif action == 'Batch':
-            top_node = None
+            from . import graph
+            topnet = graph.optional(root, 'topnet')
+            if topnet is None:
+                try:
+                    topnet = h.tagged(root, 'topnet')
+                except Exception:
+                    pass
+            all_shots = None
             try:
-                top_node = h.tagged(root, 'all_shots')
+                all_shots = h.tagged(root, 'all_shots')
             except Exception:
                 pass
-            if top_node is None:
-                from . import graph
-                top_node = graph.optional(root, 'all_shots') or graph.optional(root, 'topnet')
-            if editor is not None and top_node is not None:
+            if all_shots is None:
+                all_shots = graph.optional(root, 'all_shots')
+            if topnet is None and all_shots is not None and hasattr(all_shots, 'parent'):
+                topnet = all_shots.parent()
+
+            target_container = topnet if topnet is not None else (all_shots.parent() if (all_shots and hasattr(all_shots, 'parent')) else all_shots)
+            if editor is not None and target_container is not None:
                 editor.setIsCurrentTab()
-                editor.setPwd(top_node)
+                editor.setPwd(target_container)
+                frame_target = all_shots or target_container
+                if hasattr(frame_target, 'position'):
+                    try:
+                        editor.setVisibleBounds(hou.BoundingRect(
+                            frame_target.position() - hou.Vector2((10, 8)),
+                            frame_target.position() + hou.Vector2((10, 8))
+                        ))
+                    except Exception:
+                        pass
     except Exception as exc:
         if hasattr(hou, 'ui') and hasattr(hou.ui, 'displayMessage'):
             hou.ui.displayMessage('Soul Shot: ' + str(exc))

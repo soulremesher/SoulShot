@@ -183,6 +183,7 @@ class Features0205Tests(FlatGraphTests):
             def show_at(self, pos): pass
             def exec(self): return QtWidgets.QDialog.DialogCode.Accepted
 
+        topnet = h.tagged(self.root, 'topnet')
         all_shots = h.tagged(self.root, 'all_shots')
 
         editor = Mock()
@@ -197,7 +198,7 @@ class Features0205Tests(FlatGraphTests):
             self.assertEqual(captured['icons'], ['obj', 'stage', 'batch'])
             # Switching contexts must not focus or select or preview other nodes
             mock_focus.assert_not_called()
-            editor.setPwd.assert_called_with(all_shots)
+            editor.setPwd.assert_called_with(topnet)
 
     def test_table_row_click_activates_shot_without_orange_selection(self):
         panel = ui.Panel()
