@@ -319,7 +319,7 @@ class Features0205Tests(FlatGraphTests):
         cat = Mock()
         orig_node_of = h.node_of
         def mock_node_of(parent, types, name):
-            if types in (('sceneimport::2.0',), ('lopimportcam',)):
+            if types in (('sceneimport::2.0',), ('lopimportcam',), ('lopimport',)):
                 return parent.createNode(types[0], name)
             return orig_node_of(parent, types, name)
 
@@ -523,6 +523,115 @@ class Features0205Tests(FlatGraphTests):
             self.assertIsNotNone(box)
             self.assertIn(cam, box.items())
             self.assertNotIn(old_lop, box.items())
+
+    def test_default_animation_scene_and_extras_created_without_characters(self):
+        obj = Node(None, 'objnet', 'obj')
+        old_node = h.hou.node
+        def mock_node(path):
+            if path == '/obj':
+                return obj
+            if path.startswith('/obj/'):
+                name = path.split('/')[-1]
+                for c in obj.children():
+                    if c.name() == name:
+                        return c
+            return old_node(path)
+
+        orig_node_of = h.node_of
+        def mock_node_of(parent, types, name):
+            if types in (('sceneimport::2.0',), ('lopimportcam',), ('lopimport',)):
+                return parent.createNode(types[0], name)
+            return orig_node_of(parent, types, name)
+
+        with patch.object(h.hou, 'node', side_effect=mock_node), \
+             patch.object(h, 'node_of', side_effect=mock_node_of):
+            # No characters added to project or shot
+            shot = h.load(self.root).shots[0]
+            self.assertEqual(len(shot.characters), 0)
+
+            obj_workspace.sync(self.root)
+
+            # 1. Animation_<shot> must be created by default
+            anim = next((n for n in obj.children() if n.userData(h.ROLE) == 'obj_animation:' + shot.id), None)
+            self.assertIsNotNone(anim)
+            self.assertEqual(anim.name(), 'Animation_01_A')
+
+            # 2. Scene_<shot> must be created by default with IMPORT_SCENE and OUT
+            scene = next((n for n in obj.children() if n.userData(h.ROLE) == 'obj_scene:' + shot.id), None)
+            self.assertIsNotNone(scene)
+            self.assertEqual(scene.name(), 'Scene_01_A')
+            imp = next((c for c in scene.children() if c.name() == 'IMPORT_SCENE'), None)
+            out = next((c for c in scene.children() if c.name() == 'OUT'), None)
+            self.assertIsNotNone(imp)
+            self.assertIsNotNone(out)
+
+            # 3. Extras_<shot> must be created by default
+            extras = next((n for n in obj.children() if n.userData(h.ROLE) == 'obj_extras:' + shot.id), None)
+            self.assertIsNotNone(extras)
+            self.assertEqual(extras.name(), 'Extras_01_A')
+
+            # 4. Cameras and Animation frame must contain Animation and Scene
+            box_cam_anim = obj.findNetworkBox(self.root.userData('soulshot.obj_box'))
+            self.assertIsNotNone(box_cam_anim)
+            self.assertIn(anim, box_cam_anim.items())
+            self.assertIn(scene, box_cam_anim.items())
+
+            # 5. Extras frame must exist and contain Extras node
+            box_extras = obj.findNetworkBox(self.root.userData('soulshot.obj_extras_box'))
+            self.assertIsNotNone(box_extras)
+            self.assertIn(extras, box_extras.items())
+
+    def test_character_removal_bypasses_rig_node_without_deleting(self):
+        from soulshot.model import Character
+        from soulshot import characters
+
+        obj = Node(None, 'objnet', 'obj')
+        old_node = h.hou.node
+        def mock_node(path):
+            if path == '/obj':
+                return obj
+            if path.startswith('/obj/'):
+                name = path.split('/')[-1]
+                for c in obj.children():
+                    if c.name() == name:
+                        return c
+            return old_node(path)
+
+        orig_node_of = h.node_of
+        def mock_node_of(parent, types, name):
+            if types in (('sceneimport::2.0',), ('lopimportcam',), ('lopimport',)):
+                return parent.createNode(types[0], name)
+            return orig_node_of(parent, types, name)
+
+        with patch.object(h.hou, 'node', side_effect=mock_node), \
+             patch.object(h, 'node_of', side_effect=mock_node_of):
+            shot = h.load(self.root).shots[0]
+            hero = Character(name='Hero', path='$ASSETS/Hero.usd', rig_path='$RIGS/Hero.bgeo')
+            characters.upsert(self.root, hero)
+            characters.assign(self.root, shot.id, hero.id, True)
+
+            # sync creates rig file node inside animation
+            obj_workspace.sync(self.root)
+            anim = next(n for n in obj.children() if n.userData(h.ROLE) == 'obj_animation:' + shot.id)
+            rig_node = next(c for c in anim.children() if c.userData(h.ROLE) == 'obj_rig:' + hero.id + ':' + shot.id)
+            self.assertFalse(rig_node.isBypassed())
+            self.assertFalse(rig_node.destroyed)
+
+            # Unassign hero character from shot
+            characters.assign(self.root, shot.id, hero.id, False)
+            obj_workspace.sync(self.root)
+
+            # rig_node must NOT be deleted, but MUST be bypassed!
+            self.assertFalse(rig_node.destroyed)
+            self.assertTrue(rig_node.isBypassed())
+
+            # Re-assign hero character
+            characters.assign(self.root, shot.id, hero.id, True)
+            obj_workspace.sync(self.root)
+
+            # rig_node must be un-bypassed
+            self.assertFalse(rig_node.destroyed)
+            self.assertFalse(rig_node.isBypassed())
 
     def test_previews_section_color_is_grey(self):
         from soulshot import theme

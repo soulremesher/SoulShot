@@ -88,11 +88,19 @@ def sync_rigs(project, shot, animation, warnings):
                 warnings.append(animation.path() + ': duplicate rig identity; rig imports preserved unchanged.')
                 return
             roles[role] = node
+
     for character in project.characters:
-        if character.id not in shot.characters or not character.rig_path.strip():
-            continue
         role = 'obj_rig:' + character.id + ':' + shot.id
         node = roles.get(role)
+        is_assigned = character.id in shot.characters and bool(character.rig_path.strip())
+
+        if not is_assigned:
+            if node is not None:
+                # If a char is removed, just bypass the added file node for that char, don't delete it
+                if hasattr(node, 'bypass') and hasattr(node, 'isBypassed') and not node.isBypassed():
+                    node.bypass(True)
+            continue
+
         created = False
         try:
             if node is None:
@@ -116,6 +124,8 @@ def sync_rigs(project, shot, animation, warnings):
                 warnings.append(node.path() + ': rig node type changed; preserved unchanged.')
                 continue
             else:
+                if hasattr(node, 'bypass') and hasattr(node, 'isBypassed') and node.isBypassed():
+                    node.bypass(False)
                 parm = node.parm('file')
                 raw = parm.unexpandedString()
                 if raw != character.rig_path:
@@ -134,6 +144,13 @@ def sync_rigs(project, shot, animation, warnings):
             if created and node is not None:
                 node.destroy()
             warnings.append(shot.name + ' / ' + character.name + ': rig import could not be synchronized: ' + str(exc))
+
+    project_char_ids = {c.id for c in project.characters}
+    for role, node in roles.items():
+        parts = role.split(':')
+        if len(parts) >= 2 and parts[1] not in project_char_ids:
+            if hasattr(node, 'bypass') and hasattr(node, 'isBypassed') and not node.isBypassed():
+                node.bypass(True)
 
 
 def camera_for_shot(root, shot_id):
@@ -183,8 +200,8 @@ def sync(root):
         role = node.userData(h.ROLE) or ''
         if role.startswith('obj_mirror:') and role.split(':')[-1] not in ids:
             node.destroy()
-        elif role.startswith(('obj_animation:', 'obj_scene:')) and role.split(':')[-1] not in ids:
-            node.setComment('SoulShot: shot removed. Animation preserved for manual recovery.')
+        elif role.startswith(('obj_animation:', 'obj_scene:', 'obj_extras:')) and role.split(':')[-1] not in ids:
+            node.setComment('SoulShot: shot removed. Work preserved for manual recovery.')
     warnings = []
     for shot in sorted(project.shots, key=shot_sort_key):
         role = 'obj_mirror:' + shot.id
@@ -240,11 +257,14 @@ def sync(root):
                 parm = node.parm(name)
                 if parm.rawValue() != value:
                     parm.set(value, follow_parm_reference=False)
+
+        # Animation container: created by default for every shot
         role = 'obj_animation:' + shot.id
         animation = roles.get(role)
-        if animation is None and shot.characters:
+        if animation is None:
             animation = h.tag(obj.createNode('geo', node_name='Animation_' + slug(shot.name).removeprefix('Shot_'),
                                              run_init_scripts=False), project, role)
+            roles[role] = animation
         if animation is not None:
             name = 'Animation_' + slug(shot.name).removeprefix('Shot_')
             if animation.name() != name:
@@ -253,20 +273,27 @@ def sync(root):
                 sync_rigs(project, shot, animation, warnings)
             else:
                 warnings.append(animation.path() + ': animation container type changed; rig imports preserved.')
+
+        # Scene container: created by default for every shot with lopimport and OUT null
         role = 'obj_scene:' + shot.id
         scene = roles.get(role)
-        if scene is None and animation is not None:
+        if scene is None:
             scene = obj.createNode('geo', node_name='Scene_' + slug(shot.name).removeprefix('Shot_'), run_init_scripts=False)
             try:
                 importer = h.node_of(scene, ('lopimport',), 'IMPORT_SCENE')
                 h.set_menu(h.parameter(importer, ('timesample',)), ('Static',))
                 output = h.node_of(scene, ('null',), 'OUT')
                 output.setInput(0, importer)
-                importer.setPosition(hou.Vector2((0, 0)))
-                output.setPosition(hou.Vector2((0, -2)))
-                output.setDisplayFlag(True)
-                output.setRenderFlag(True)
+                if hasattr(importer, 'setPosition'):
+                    importer.setPosition(hou.Vector2((0, 0)))
+                if hasattr(output, 'setPosition'):
+                    output.setPosition(hou.Vector2((0, -2)))
+                if hasattr(output, 'setDisplayFlag'):
+                    output.setDisplayFlag(True)
+                if hasattr(output, 'setRenderFlag'):
+                    output.setRenderFlag(True)
                 h.tag(scene, project, role)
+                roles[role] = scene
             except Exception:
                 scene.destroy()
                 raise
@@ -274,6 +301,19 @@ def sync(root):
             name = 'Scene_' + slug(shot.name).removeprefix('Shot_')
             if scene.name() != name:
                 scene.setName(name, unique_name=True)
+
+        # Extras container: created by default for every shot for sims and extra geometry
+        role = 'obj_extras:' + shot.id
+        extras = roles.get(role)
+        if extras is None:
+            extras = h.tag(obj.createNode('geo', node_name='Extras_' + slug(shot.name).removeprefix('Shot_'),
+                                          run_init_scripts=False), project, role)
+            roles[role] = extras
+        if extras is not None:
+            name = 'Extras_' + slug(shot.name).removeprefix('Shot_')
+            if extras.name() != name:
+                extras.setName(name, unique_name=True)
+
     organize(root)
     if project.active:
         show_shot(root, project.active)
@@ -284,7 +324,7 @@ def show_shot(root, shot_id):
     """Viewport display flags only; never change SOP flags, bypass or render flags."""
     for node in owned(root):
         role = node.userData(h.ROLE) or ''
-        if role.startswith(('obj_mirror:', 'obj_scene:', 'obj_animation:')):
+        if role.startswith(('obj_mirror:', 'obj_scene:', 'obj_animation:', 'obj_extras:')):
             visible = role.rsplit(':', 1)[-1] == shot_id
             current = node.isDisplayFlagSet() if hasattr(node, 'isDisplayFlagSet') else False
             if current != visible and hasattr(node, 'setDisplayFlag'):
@@ -334,12 +374,14 @@ def organize(root):
     nodes = owned(root)
     if not nodes:
         return
+
+    # Cameras and Animation section
     name = root.userData('soulshot.obj_box')
     frame = obj.findNetworkBox(name) if name else None
     if frame is None:
         frame = obj.createNetworkBox('SoulShot_Cameras_Animation_' + project.id)
         root.setUserData('soulshot.obj_box', frame.name())
-    frame.setComment('SoulShot Cameras & Animation')
+    frame.setComment('Cameras and Animation')
     source = h.network(root).findNetworkBox(root.name() + '__box_camera_anim')
     src_col = source.color() if (source is not None and callable(source.color)) else (source.color if source is not None else None)
     frame.setColor(src_col if src_col is not None else hou.Color(color('camera_anim')))
@@ -373,6 +415,40 @@ def organize(root):
         for node in active:
             frame.addItem(node)
 
+    # Extras section: frame in grey for extra geometry / simulations per shot
+    extras_name = root.userData('soulshot.obj_extras_box')
+    frame_extras = obj.findNetworkBox(extras_name) if extras_name else None
+    if frame_extras is None:
+        frame_extras = obj.createNetworkBox('SoulShot_Extras_' + project.id)
+        root.setUserData('soulshot.obj_extras_box', frame_extras.name())
+    frame_extras.setComment('Extras')
+    from . import theme
+    frame_extras.setColor(hou.Color(theme.frame_color('extras')))
+    frame_extras.setAutoFit(False)
+    for n in tuple(frame_extras.items()):
+        frame_extras.removeItem(n)
+
+    y_extras = (min(n.position()[1] for n in (active or retired)) - 4) if (active or retired) else (y - 12)
+    active_extras = []
+    for i, shot in enumerate(sorted(project.shots, key=shot_sort_key)):
+        node = roles.get('obj_extras:' + shot.id)
+        if node is not None:
+            node.setPosition(hou.Vector2((x + i * 5, y_extras)))
+            active_extras.append(node)
+
+    retired_extras = [n for n in nodes if n not in active_extras and (n.userData(h.ROLE) or '').startswith('obj_extras:')]
+    for i, node in enumerate(retired_extras):
+        node.setPosition(hou.Vector2((x + i * 5, y_extras - 5)))
+        active_extras.append(node)
+
+    if active_extras:
+        lo_ex = hou.Vector2((min(n.position()[0] for n in active_extras) - 2, min(n.position()[1] for n in active_extras) - 1))
+        hi_ex = hou.Vector2((max(n.position()[0] + max(n.size()[0], len(n.name()) * .15) for n in active_extras) + 2,
+                             max(n.position()[1] + n.size()[1] for n in active_extras) + 2))
+        frame_extras.setBounds(hou.BoundingRect(lo_ex, hi_ex))
+        for node in active_extras:
+            frame_extras.addItem(node)
+
 
 def retire(root):
     """Remove managed view mirrors; retain all artist animation workspaces."""
@@ -384,5 +460,5 @@ def retire(root):
             else:
                 node.destroyUserData(h.ROLE)
                 node.destroyUserData(h.OWNER)
-        elif role.startswith(('obj_animation:', 'obj_scene:')):
-            node.setComment('SoulShot project removed. Animation preserved for manual recovery.')
+        elif role.startswith(('obj_animation:', 'obj_scene:', 'obj_extras:')):
+            node.setComment('SoulShot project removed. Work preserved for manual recovery.')

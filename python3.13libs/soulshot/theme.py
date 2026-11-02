@@ -12,6 +12,7 @@ _RESOURCES = {
     'comp': ('ParmSyntaxErrorColor', 'BrightText'),
     'batch': ('GraphOverviewBorder', 'Mid'),
     'preview': ('GraphOverviewBackground', 'Dark'),
+    'extras': ('GraphOverviewBackground', 'Mid'),
 }
 
 # Harmonized studio palette for network boxes and graph frames
@@ -24,6 +25,7 @@ _HARMONIZED = {
     'comp': (0.54, 0.32, 0.32),         # Muted terracotta crimson
     'batch': (0.28, 0.30, 0.34),        # Neutral graphite
     'preview': (0.36, 0.38, 0.42),      # Neutral cool grey (NOT green)
+    'extras': (0.36, 0.38, 0.42),       # Studio neutral grey
 }
 
 
@@ -76,8 +78,13 @@ def sync_project(root):
         if label is not None:
             label.setTextColor(hou.Color(frame_color(key)))
     name = root.userData('soulshot.obj_box')
-    if name:
-        obj = hou.node('/obj')
-        frame = obj.findNetworkBox(name) if obj is not None else None
+    obj = hou.node('/obj') if hou.node else None
+    if name and obj is not None:
+        frame = obj.findNetworkBox(name)
         if frame is not None:
             frame.setColor(hou.Color(frame_color('camera_anim')))
+    extras_name = root.userData('soulshot.obj_extras_box')
+    if extras_name and obj is not None:
+        frame_extras = obj.findNetworkBox(extras_name)
+        if frame_extras is not None:
+            frame_extras.setColor(hou.Color(frame_color('extras')))
