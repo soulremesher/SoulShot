@@ -5,7 +5,6 @@ from . import houdini as h, status as workflow
 from .theme import color as theme_color
 
 _overlays = {}
-_playbar_cb_registered = False
 
 
 def _status_color(status_text):
@@ -32,11 +31,11 @@ class ViewportHUD(QtWidgets.QWidget):
         )
         self.setFont(QtGui.QFont("Segoe UI", 9))
         self._pill_rect = QtCore.QRectF()
-        self._cached_width = 320
+        self._cached_width = 300
         self._cached_height = 28
         self.setFixedHeight(28)
         self._data = None
-        
+
         # Track parent and top-level window moves/resizes to stay positioned and visible
         parent_widget.installEventFilter(self)
         top_win = parent_widget.window()
@@ -47,23 +46,54 @@ class ViewportHUD(QtWidgets.QWidget):
         except Exception:
             pass
 
+        # Lightweight keep-alive timer to ensure visibility across context switches (OBJ <-> LOPs)
+        self._poll_timer = QtCore.QTimer(self)
+        self._poll_timer.setInterval(300)
+        self._poll_timer.timeout.connect(self._on_poll)
+        self._poll_timer.start()
+
         h.subscribe(self)
         self.refresh()
 
     def _on_parent_destroyed(self):
         try:
+            if hasattr(self, '_poll_timer') and self._poll_timer.isActive():
+                self._poll_timer.stop()
             h.unsubscribe(self)
         except Exception:
             pass
         self.close()
         self.deleteLater()
 
+    def _on_poll(self):
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        top = parent.window()
+        if top is not None and (not top.isVisible() or top.isMinimized()):
+            if self.isVisible():
+                self.hide()
+            return
+        if not parent.isVisible():
+            if self.isVisible():
+                self.hide()
+            return
+        if self._data is not None:
+            self._update_position()
+            if not self.isVisible():
+                self.show()
+            self.raise_()
+        else:
+            self.refresh()
+
     def eventFilter(self, watched, event):
         t = event.type()
         if t in (QtCore.QEvent.Type.Move, QtCore.QEvent.Type.Resize):
             self._update_position()
         elif t == QtCore.QEvent.Type.Hide:
-            self.hide()
+            top = self.parentWidget().window() if self.parentWidget() else None
+            if top is not None and (not top.isVisible() or top.isMinimized()):
+                self.hide()
         elif t == QtCore.QEvent.Type.Show:
             if self._data:
                 self._update_position()
@@ -118,12 +148,10 @@ class ViewportHUD(QtWidgets.QWidget):
                 self.hide()
                 return
 
-            curr_frame = int(round(hou.frame())) if hasattr(hou, 'frame') else shot.start
             start_f = shot.start
             end_f = shot.end
             duration = max(1, shot.duration)
-            local_f = max(1, min(duration, curr_frame - start_f + 1))
-            
+
             cam_name = 'No Cam'
             if shot.obj_camera:
                 cam_name = shot.obj_camera.split('/')[-1]
@@ -132,29 +160,28 @@ class ViewportHUD(QtWidgets.QWidget):
 
             status_str = shot.status or 'Pending'
 
-            self._data = {
+            # Static info only (no frame counter) to eliminate redraw lag
+            new_data = {
                 'shot_name': shot.name,
                 'status': status_str,
                 'status_color': _status_color(status_str),
-                'range': f"{start_f}–{end_f}",
-                'duration': f"{duration}f",
-                'frame': f"F {curr_frame}",
-                'local': f"({local_f}/{duration})",
-                'cam': cam_name
+                'range': f"{start_f}–{end_f} ({duration}f)",
+                'cam': f"Cam: {cam_name}"
             }
+
+            self._data = new_data
 
             # Measure text width
             fm = self.fontMetrics()
             dot_space = 14
             status_w = fm.horizontalAdvance(status_str) + 12
-            shot_w = fm.horizontalAdvance(shot.name) + 4
-            range_w = fm.horizontalAdvance(f"{start_f}–{end_f} ({duration}f)") + 4
-            frame_w = fm.horizontalAdvance(f"F {curr_frame} ({local_f}/{duration})") + 4
-            cam_w = fm.horizontalAdvance(f"Cam: {cam_name}") + 4
-            separators = 4 * 16
+            shot_w = fm.horizontalAdvance(shot.name) + 6
+            range_w = fm.horizontalAdvance(self._data['range']) + 6
+            cam_w = fm.horizontalAdvance(self._data['cam']) + 6
+            separators = 3 * 16
 
-            total_w = 20 + dot_space + status_w + shot_w + range_w + frame_w + cam_w + separators + 20
-            self._cached_width = max(260, total_w)
+            total_w = 20 + dot_space + status_w + shot_w + range_w + cam_w + separators + 20
+            self._cached_width = max(240, total_w)
             self.setFixedWidth(self._cached_width)
             self._update_position()
             self.show()
@@ -175,7 +202,7 @@ class ViewportHUD(QtWidgets.QWidget):
 
         # Background pill
         painter.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 32), 1))
-        painter.setBrush(QtGui.QColor(18, 20, 24, 210))
+        painter.setBrush(QtGui.QColor(18, 20, 24, 215))
         painter.drawRoundedRect(rect, radius, radius)
 
         fm = self.fontMetrics()
@@ -215,48 +242,41 @@ class ViewportHUD(QtWidgets.QWidget):
 
         x = draw_sep(x)
 
-        # Range
+        # Range & Duration
         painter.setFont(self.font())
         painter.setPen(QtGui.QColor(185, 190, 200))
-        range_str = f"{self._data['range']} ({self._data['duration']})"
+        range_str = self._data['range']
         painter.drawText(QtCore.QPointF(x, y_text), range_str)
         x += fm.horizontalAdvance(range_str) + 10
 
         x = draw_sep(x)
 
-        # Current frame + local frame
-        frame_str = f"{self._data['frame']} {self._data['local']}"
-        painter.setPen(QtGui.QColor(220, 225, 235))
-        painter.drawText(QtCore.QPointF(x, y_text), frame_str)
-        x += fm.horizontalAdvance(frame_str) + 10
-
-        x = draw_sep(x)
-
         # Cam
-        cam_str = f"Cam: {self._data['cam']}"
+        cam_str = self._data['cam']
         painter.setPen(QtGui.QColor(170, 180, 195))
         painter.drawText(QtCore.QPointF(x, y_text), cam_str)
 
     def closeEvent(self, event):
         try:
+            if hasattr(self, '_poll_timer') and self._poll_timer.isActive():
+                self._poll_timer.stop()
             h.unsubscribe(self)
         except Exception:
             pass
         super().closeEvent(event)
 
 
-def _on_playbar_event(*args, **kwargs):
-    if _overlays:
-        for overlay in list(_overlays.values()):
-            try:
-                overlay.refresh()
-            except Exception:
-                pass
+def refresh_all():
+    """Immediately refresh all active HUD overlays."""
+    for hud in list(_overlays.values()):
+        try:
+            hud.refresh()
+        except Exception:
+            pass
 
 
 def install():
     """Install HUD overlay on active SceneViewer pane tabs."""
-    global _playbar_cb_registered
     if not hasattr(hou, 'isUIAvailable') or not hou.isUIAvailable():
         return
     try:
@@ -275,25 +295,11 @@ def install():
             if qt_win is not None:
                 hud = ViewportHUD(pane, qt_win)
                 _overlays[key] = hud
-
-        if not _playbar_cb_registered and hasattr(hou, 'playbar') and hasattr(hou.playbar, 'addEventCallback'):
-            try:
-                hou.playbar.addEventCallback(_on_playbar_event)
-                _playbar_cb_registered = True
-            except Exception:
-                pass
     except Exception:
         pass
 
 
 def uninstall():
-    global _playbar_cb_registered
-    if _playbar_cb_registered and hasattr(hou, 'playbar') and hasattr(hou.playbar, 'removeEventCallback'):
-        try:
-            hou.playbar.removeEventCallback(_on_playbar_event)
-        except Exception:
-            pass
-        _playbar_cb_registered = False
     for hud in list(_overlays.values()):
         try:
             hud.close()

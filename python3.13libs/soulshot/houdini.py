@@ -985,6 +985,7 @@ def update_shot(root, shot):
             settings=tagged(root,'settings:'+shot.id)
             if settings.type().name().split('::')[0]=='pythonscript':
                 parameter(settings,('python','code')).set('from soulshot.houdini import author_settings\nauthor_settings(hou.pwd())\n# revision '+str(__import__('time').time_ns()))
+        notify()
         return
     cameras = [n for n in managed_nodes(root) if n.userData('soulshot.auto_camera')
                and (n.userData(ROLE) or '').endswith(':' + shot.id)]
@@ -1405,6 +1406,11 @@ def notify():
             widget.refresh()
         except RuntimeError:
             _listeners.discard(widget)
+    try:
+        from .hud import refresh_all
+        refresh_all()
+    except Exception:
+        pass
 
 
 def camera_paths(root):

@@ -30,8 +30,8 @@ class Features0205Tests(FlatGraphTests):
 
     def setUp(self):
         super().setUp()
-        # FlatGraphTests mocks h.activate with a no-op Mock.
-        # Patch with real project.active transition:
+        # FlatGraphTests mocks h.activate and h.notify with a no-op Mock.
+        # Patch with real project.active transition and notify:
         def do_activate(root, shot_id):
             proj = h.load(root)
             proj.active = shot_id
@@ -39,6 +39,27 @@ class Features0205Tests(FlatGraphTests):
         p = patch.object(h, 'activate', side_effect=do_activate)
         p.start()
         self.addCleanup(p.stop)
+
+        def do_notify():
+            for w in list(h._listeners):
+                try:
+                    w.refresh()
+                except RuntimeError:
+                    h._listeners.discard(w)
+            try:
+                from soulshot.hud import refresh_all
+                refresh_all()
+            except Exception:
+                pass
+        p_notif = patch.object(h, 'notify', side_effect=do_notify)
+        p_notif.start()
+        self.addCleanup(p_notif.stop)
+
+        if not hasattr(h.hou, 'paneTabType'):
+            tab_types = SimpleNamespace(NetworkEditor='NetworkEditor', SceneViewer='SceneViewer')
+            p_pt = patch.object(h.hou, 'paneTabType', tab_types, create=True)
+            p_pt.start()
+            self.addCleanup(p_pt.stop)
 
         self.root = self.create()
         h.add_shot(self.root, Shot(name='Shot_02_A', start=1050, duration=51, status='In Progress'))
@@ -97,8 +118,8 @@ class Features0205Tests(FlatGraphTests):
         with patch('soulshot.radial.NavigationPie', side_effect=MockPie):
             with patch.object(h, 'focus_shot_camera') as mock_focus:
                 shortcuts.open_shot_wheel()
-                self.assertEqual(captured['labels'], ['Look Through Camera', 'Next Shot', 'Edit Current Shot', 'Prev Shot'])
-                self.assertEqual(captured['icons'], ['camera', 'next', 'edit', 'prev'])
+                self.assertEqual(captured['labels'], ['Look Through Camera', 'Next Shot', 'Add Shot', 'Edit Current Shot', 'Prev Shot'])
+                self.assertEqual(captured['icons'], ['camera', 'next', 'add', 'edit', 'prev'])
                 self.assertEqual(captured['title'], shot.name)
                 mock_focus.assert_called_once_with(self.root, shot)
 
@@ -113,6 +134,64 @@ class Features0205Tests(FlatGraphTests):
              patch.object(h, 'step_shot') as mock_step:
             shortcuts.open_shot_wheel()
             mock_step.assert_called_once_with(self.root, 1)
+
+    def test_shot_wheel_add_shot_action_opens_dialog(self):
+        class MockPie:
+            def __init__(self, labels, parent, title=None, subtext=None, icons=None):
+                self.selected = 2  # Add Shot
+            def show_at(self, pos): pass
+            def exec(self): return QtWidgets.QDialog.DialogCode.Accepted
+
+        class MockShotDialog:
+            def __init__(self, parent, root, shot, is_new=False):
+                self.is_new = is_new
+                self._shot = shot
+            def exec(self): return 1
+            def value(self):
+                return Shot(name='Shot_99_A', start=1200, duration=48)
+
+        with patch('soulshot.radial.NavigationPie', side_effect=MockPie), \
+             patch('soulshot.ui.ShotDialog', side_effect=MockShotDialog):
+            shortcuts.open_shot_wheel()
+            proj = h.load(self.root)
+            added = next((s for s in proj.shots if s.name == 'Shot_99_A'), None)
+            self.assertIsNotNone(added)
+            self.assertEqual(proj.active, added.id)
+
+    def test_navigation_wheel_excludes_batch(self):
+        captured = {}
+        class MockPie:
+            def __init__(self, labels, parent, title=None, subtext=None, icons=None):
+                captured['labels'] = labels
+                self.selected = -1
+            def show_at(self, pos): pass
+            def exec(self): return QtWidgets.QDialog.DialogCode.Rejected
+
+        with patch('soulshot.radial.NavigationPie', side_effect=MockPie):
+            shortcuts.open_navigation()
+            self.assertNotIn('Batch', captured['labels'])
+            self.assertIn('Organize', captured['labels'])
+            self.assertIn('Layout', captured['labels'])
+
+    def test_context_wheel_slices_and_batch_navigation(self):
+        captured = {}
+        class MockPie:
+            def __init__(self, labels, parent, title=None, subtext=None, icons=None):
+                captured['labels'] = labels
+                captured['icons'] = icons
+                self.selected = 2  # Batch
+            def show_at(self, pos): pass
+            def exec(self): return QtWidgets.QDialog.DialogCode.Accepted
+
+        topnet = h.tagged(self.root, 'topnet')
+        all_shots = h.tagged(self.root, 'all_shots')
+
+        with patch('soulshot.radial.NavigationPie', side_effect=MockPie), \
+             patch('soulshot.ui.focus_node') as mock_focus:
+            shortcuts.open_context_wheel()
+            self.assertEqual(captured['labels'], ['OBJ', 'Stage', 'Batch'])
+            self.assertEqual(captured['icons'], ['obj', 'stage', 'batch'])
+            mock_focus.assert_called_once_with(all_shots, preview=True)
 
     def test_table_row_click_activates_shot_without_orange_selection(self):
         panel = ui.Panel()
@@ -297,7 +376,7 @@ class Features0205Tests(FlatGraphTests):
             self.assertTrue(dlg.ok_btn.isEnabled())
             dlg.close()
 
-    def test_viewport_hud_displays_active_shot_info(self):
+    def test_viewport_hud_displays_static_info_and_updates_in_real_time(self):
         parent_widget = QtWidgets.QWidget()
         parent_widget.resize(800, 600)
         parent_widget.show()
@@ -313,19 +392,21 @@ class Features0205Tests(FlatGraphTests):
         self.assertIn('1001', hud_widget._data['range'])
         self.assertIn('1100', hud_widget._data['range'])
         
+        # Current frame must NOT be in HUD (kept static to eliminate redraw lag)
+        self.assertNotIn('frame', hud_widget._data)
+        self.assertNotIn('local', hud_widget._data)
+        
         # Test bottom placement: local_y is parent height minus cached height minus 32
-        # In headless offscreen, mapToGlobal may map to (local_x, local_y) or screen coords
-        # Verify geometry y is at the bottom area (within bottom 100 pixels of 600 height)
         self.assertGreater(hud_widget.geometry().y(), 500)
         
         # Test transparent for mouse events (input passthrough to viewport)
         self.assertTrue(hud_widget.testAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents))
         
-        # Test frame update
-        with patch.object(h.hou, 'frame', return_value=1025, create=True):
-            hud_widget.refresh()
-            self.assertEqual(hud_widget._data['frame'], 'F 1025')
-            self.assertEqual(hud_widget._data['local'], '(25/100)')
+        # Test real-time update when active shot is edited
+        s1 = h.load(self.root).shots[0]
+        s1.status = 'Approved'
+        h.update_shot(self.root, s1)
+        self.assertEqual(hud_widget._data['status'], 'Approved')
             
         # Test that transient exception during refresh does NOT hide an active HUD
         with patch.object(h, 'scene_root', side_effect=RuntimeError("transient lock")):
@@ -333,6 +414,35 @@ class Features0205Tests(FlatGraphTests):
             self.assertTrue(hud_widget.isVisible())
         
         hud_widget.close()
+
+    def test_context_aware_shot_activation(self):
+        from soulshot import viewers
+        s1 = h.load(self.root).shots[0]
+        s2 = h.load(self.root).shots[1]
+        
+        comp1 = h.tagged(self.root, 'comp:' + s1.id)
+        comp2 = h.tagged(self.root, 'comp:' + s2.id)
+        
+        editor = Mock()
+        editor.type = Mock(return_value=getattr(h.hou.paneTabType, 'NetworkEditor', 'NetworkEditor'))
+        editor.isCurrentTab = Mock(return_value=True)
+        editor.pwd = Mock(return_value=comp1)
+        
+        # When working inside comp1, activating s2 must navigate editor to comp2
+        with patch.object(h.hou, 'ui', SimpleNamespace(paneTabs=lambda: [editor]), create=True):
+            mode = viewers.working_context()
+            self.assertEqual(mode, 'comp')
+            viewers.show_shot(self.root, s2.id, mode)
+            editor.setPwd.assert_called_with(comp2)
+
+    def test_previews_section_color_is_grey(self):
+        from soulshot import theme
+        preview_rgb = theme.frame_color('preview')
+        # Grey: R, G, B are closely balanced
+        self.assertAlmostEqual(preview_rgb[0], preview_rgb[1], delta=0.06)
+        self.assertAlmostEqual(preview_rgb[1], preview_rgb[2], delta=0.06)
+        # Not green (green should not dominate over red)
+        self.assertLess(preview_rgb[1] - preview_rgb[0], 0.05)
 
 
 def load_tests(loader, tests, pattern):

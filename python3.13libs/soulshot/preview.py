@@ -72,8 +72,8 @@ def organize(root):
     frame=h.network(root).findNetworkBox(root.name()+'__box_batch')
     if frame is not None:
         container.setPosition(frame.position()+hou.Vector2((frame.size()[0]+11,1)))
-        from .pipeline import color
-        h.box(root,'box_preview','PREVIEWS',color('render'),[container])
+        from .theme import frame_color
+        h.box(root,'box_preview','PREVIEWS',frame_color('preview'),[container])
 
 
 def selected(project,ids=None):

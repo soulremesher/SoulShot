@@ -70,7 +70,8 @@ class UI204Tests(unittest.TestCase):
             def exec(self):return QtWidgets.QDialog.DialogCode.Accepted
         popup=Popup();shot=h._read(self.root).shot(h._read(self.root).active)
         with patch('soulshot.radial.NavigationPie',return_value=popup),patch.object(h.hou,'qt',SimpleNamespace(mainWindow=lambda:self.panel),create=True),patch.object(ui,'focus_node') as focus:
-            for i,section in enumerate(pipeline.SECTIONS):
+            sections = [s for s in pipeline.SECTIONS if s.key != 'batch']
+            for i,section in enumerate(sections):
                 popup.selected=i;shortcuts.open_navigation()
                 role=pipeline.navigation_role(section.key)
                 focus.assert_called_with(h.tagged(self.root,role+shot.id if role.endswith(':') else role),preview=True)

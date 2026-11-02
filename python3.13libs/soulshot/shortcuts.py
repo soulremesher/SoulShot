@@ -4,6 +4,7 @@ import hou
 
 NAV_SHORTCUT = 'Alt+Q'
 SHOT_SHORTCUT = 'Alt+W'
+CONTEXT_SHORTCUT = 'Alt+E'
 _filter = None
 
 
@@ -16,20 +17,22 @@ def open_navigation():
         if root is None:
             return
         project = h.load(root)
-        shot = project.shot(project.active) if project.active else project.shots[0]
+        shot = project.shot(project.active) if project.active else (project.shots[0] if project.shots else None)
         from .pipeline import SECTIONS, navigation_role
-        roles = [navigation_role(s.key) for s in SECTIONS]
+        nav_sections = [s for s in SECTIONS if s.key != 'batch']
+        roles = [navigation_role(s.key) for s in nav_sections]
         main_win = getattr(getattr(hou, 'qt', None), 'mainWindow', lambda: None)()
-        popup = NavigationPie([s.label for s in SECTIONS]+['Organize'], main_win, title='Navigate')
+        popup = NavigationPie([s.label for s in nav_sections] + ['Organize'], main_win, title='Navigate')
         popup.show_at(QtGui.QCursor.pos())
         if popup.exec() != QtWidgets.QDialog.DialogCode.Accepted:
             return
-        if popup.selected == len(SECTIONS):
+        if popup.selected == len(nav_sections):
             with hou.undos.group('Organize Soul Shot'):
                 h.refresh_project_structure(root)
         else:
             role = roles[popup.selected]
-            focus_node(h.tagged(root, role + shot.id if role.endswith(':') else role), preview=True)
+            if shot:
+                focus_node(h.tagged(root, role + shot.id if role.endswith(':') else role), preview=True)
     except Exception as exc:
         if hasattr(hou, 'ui') and hasattr(hou.ui, 'displayMessage'):
             hou.ui.displayMessage('Soul Shot: ' + str(exc))
@@ -39,38 +42,130 @@ def open_shot_wheel():
     from . import houdini as h
     from .radial import NavigationPie
     try:
+        from .hud import install as install_hud
+        install_hud()
+    except Exception:
+        pass
+    try:
         root = h.scene_root()
         if root is None:
             return
         project = h.load(root)
-        if not project.shots:
-            return
-        shot = project.shot(project.active) if project.active else project.shots[0]
-        slices = [
-            ('Look Through Camera', 'camera'),
-            ('Next Shot', 'next'),
-            ('Edit Current Shot', 'edit'),
-            ('Prev Shot', 'prev'),
-        ]
+        shot = project.shot(project.active) if (project.shots and project.active) else (project.shots[0] if project.shots else None)
+        if not shot:
+            slices = [
+                ('Add Shot', 'add'),
+            ]
+            title = project.name
+        else:
+            slices = [
+                ('Look Through Camera', 'camera'),
+                ('Next Shot', 'next'),
+                ('Add Shot', 'add'),
+                ('Edit Current Shot', 'edit'),
+                ('Prev Shot', 'prev'),
+            ]
+            title = shot.name
         labels = [s[0] for s in slices]
         icons = [s[1] for s in slices]
         main_win = getattr(getattr(hou, 'qt', None), 'mainWindow', lambda: None)()
-        popup = NavigationPie(labels, main_win, title=shot.name, subtext='Shot Control', icons=icons)
+        popup = NavigationPie(labels, main_win, title=title, subtext='Shot Control', icons=icons)
         popup.show_at(QtGui.QCursor.pos())
         if popup.exec() != QtWidgets.QDialog.DialogCode.Accepted:
             return
         choice = popup.selected
-        if choice == 0:  # Look Through Camera
-            h.focus_shot_camera(root, shot)
-        elif choice == 1:  # Next Shot
+        if choice < 0 or choice >= len(slices):
+            return
+        action = slices[choice][0]
+        if action == 'Look Through Camera':
+            if shot:
+                h.focus_shot_camera(root, shot)
+        elif action == 'Next Shot':
             h.step_shot(root, 1)
-        elif choice == 2:  # Edit Current Shot
+        elif action == 'Add Shot':
+            from .model import Shot, next_shot_name, slug
             from .ui import ShotDialog, ui_style
-            with ui_style.modal(ShotDialog(main_win, root, shot)) as dialog:
+            new_shot = Shot(name=next_shot_name(project.shots), start=project.start)
+            with ui_style.modal(ShotDialog(main_win, root, new_shot, is_new=True)) as dialog:
                 if dialog.exec():
-                    h.update_shot(root, dialog.value())
-        elif choice == 3:  # Prev Shot
+                    value = dialog.value()
+                    value.key = slug(value.name)
+                    h.add_shot(root, value)
+        elif action == 'Edit Current Shot':
+            if shot:
+                from .ui import ShotDialog, ui_style
+                with ui_style.modal(ShotDialog(main_win, root, shot)) as dialog:
+                    if dialog.exec():
+                        h.update_shot(root, dialog.value())
+        elif action == 'Prev Shot':
             h.step_shot(root, -1)
+    except Exception as exc:
+        if hasattr(hou, 'ui') and hasattr(hou.ui, 'displayMessage'):
+            hou.ui.displayMessage('Soul Shot: ' + str(exc))
+
+
+def open_context_wheel():
+    """Alt+E Wheel for switching network contexts (OBJ, Stage, Batch TOP net)."""
+    from . import houdini as h
+    from .radial import NavigationPie
+    from .ui import focus_node
+    try:
+        from .hud import install as install_hud
+        install_hud()
+    except Exception:
+        pass
+    try:
+        root = h.scene_root()
+        if root is None:
+            return
+        slices = [
+            ('OBJ', 'obj'),
+            ('Stage', 'stage'),
+            ('Batch', 'batch'),
+        ]
+        labels = [s[0] for s in slices]
+        icons = [s[1] for s in slices]
+        main_win = getattr(getattr(hou, 'qt', None), 'mainWindow', lambda: None)()
+        popup = NavigationPie(labels, main_win, title='Context', subtext='Network', icons=icons)
+        popup.show_at(QtGui.QCursor.pos())
+        if popup.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+            return
+        choice = popup.selected
+        if choice < 0 or choice >= len(slices):
+            return
+        action = slices[choice][0]
+        net_type = getattr(getattr(hou, 'paneTabType', None), 'NetworkEditor', None)
+        editors = [p for p in getattr(hou.ui, 'paneTabs', lambda: [])() if net_type is not None and getattr(p, 'type', lambda: None)() == net_type] if hasattr(hou, 'ui') else []
+        editor = next((p for p in editors if getattr(p, 'isCurrentTab', lambda: False)()), (editors[0] if editors else None))
+        if action == 'OBJ':
+            cam_node = None
+            try:
+                from . import obj_workspace
+                proj = h.load(root)
+                if proj.active:
+                    cam_node = obj_workspace.camera_for_shot(root, proj.active)
+            except Exception:
+                pass
+            if cam_node is not None:
+                focus_node(cam_node, preview=True)
+            else:
+                obj_node = hou.node('/obj')
+                if obj_node is not None and editor is not None:
+                    editor.setIsCurrentTab()
+                    editor.setPwd(obj_node)
+        elif action == 'Stage':
+            if editor is not None:
+                editor.setIsCurrentTab()
+                editor.setPwd(root)
+            focus_node(root, preview=True)
+        elif action == 'Batch':
+            top_node = h.tagged(root, 'all_shots')
+            if top_node is not None:
+                focus_node(top_node, preview=True)
+            else:
+                topnet = h.tagged(root, 'topnet')
+                if topnet is not None:
+                    focus_node(topnet, preview=True)
     except Exception as exc:
         if hasattr(hou, 'ui') and hasattr(hou.ui, 'displayMessage'):
             hou.ui.displayMessage('Soul Shot: ' + str(exc))
@@ -81,6 +176,7 @@ class NetworkShortcut(QtCore.QObject):
         super().__init__(parent)
         self.pending_nav = False
         self.pending_shot = False
+        self.pending_context = False
 
     def eventFilter(self, receiver, event):
         if event.type() == QtCore.QEvent.Type.MouseButtonPress:
@@ -96,7 +192,8 @@ class NetworkShortcut(QtCore.QObject):
             return False
         is_q = (event.key() == QtCore.Qt.Key.Key_Q)
         is_w = (event.key() == QtCore.Qt.Key.Key_W)
-        if not (is_q or is_w):
+        is_e = (event.key() == QtCore.Qt.Key.Key_E)
+        if not (is_q or is_w or is_e):
             return False
         app = QtWidgets.QApplication.instance()
         if app.activeModalWidget() or app.activePopupWidget():
@@ -128,6 +225,9 @@ class NetworkShortcut(QtCore.QObject):
             elif is_w and not self.pending_shot:
                 self.pending_shot = True
                 QtCore.QTimer.singleShot(0, self.open_shot)
+            elif is_e and not self.pending_context:
+                self.pending_context = True
+                QtCore.QTimer.singleShot(0, self.open_context)
         return True
 
     def open_nav(self):
@@ -141,6 +241,12 @@ class NetworkShortcut(QtCore.QObject):
             open_shot_wheel()
         finally:
             self.pending_shot = False
+
+    def open_context(self):
+        try:
+            open_context_wheel()
+        finally:
+            self.pending_context = False
 
 
 def install():

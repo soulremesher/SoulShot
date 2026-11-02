@@ -39,7 +39,7 @@ def draw_icon(painter,rect,index):
     line=lambda a,b:painter.drawLine(QtCore.QPointF(*a),QtCore.QPointF(*b))
     def polygon(points):
         painter.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(*p) for p in points]))
-    if index==0:
+    if index==0 or index=='obj':
         polygon([(3,7),(12,2),(21,7),(21,17),(12,22),(3,17)])
         for a,b in [((3,7),(12,12)),((21,7),(12,12)),((12,12),(12,22))]:line(a,b)
     elif index==1 or index=='camera':
@@ -51,7 +51,7 @@ def draw_icon(painter,rect,index):
         for a in range(0,360,45):
             angle=math.radians(a)
             line((12+8*math.cos(angle),12+8*math.sin(angle)),(12+11*math.cos(angle),12+11*math.sin(angle)))
-    elif index==3:
+    elif index==3 or index=='stage':
         polygon([(2,7),(12,2),(22,7),(12,12)])
         for y in (12,17):
             path=QtGui.QPainterPath(QtCore.QPointF(2,y));path.lineTo(12,y+5);path.lineTo(22,y);painter.drawPath(path)
@@ -62,7 +62,7 @@ def draw_icon(painter,rect,index):
     elif index==5:
         painter.drawRoundedRect(QtCore.QRectF(8,2,14,14),2,2)
         painter.drawRoundedRect(QtCore.QRectF(2,8,14,14),2,2)
-    elif index==6:
+    elif index==6 or index=='batch':
         polygon([(2,5),(12,12),(2,19)]);polygon([(12,5),(22,12),(12,19)])
     elif index=='next':
         polygon([(6,5),(14,12),(6,19)])
@@ -74,6 +74,9 @@ def draw_icon(painter,rect,index):
         line((3,6),(21,6));line((3,18),(21,18))
         painter.drawRoundedRect(QtCore.QRectF(13,3,4,6),1,1)
         painter.drawRoundedRect(QtCore.QRectF(7,15,4,6),1,1)
+    elif index=='add':
+        line((12,5),(12,19))
+        line((5,12),(19,12))
     else:
         line((12,6),(5,18));line((12,6),(20,18))
         for x,y in ((12,4),(4,20),(21,20)):painter.drawEllipse(QtCore.QPointF(x,y),3,3)

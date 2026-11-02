@@ -1393,6 +1393,7 @@ class Panel(QtWidgets.QWidget):
                     start,end=dialog.range_values()
                     shot=replace(h.load(root).shot(sid),render_start=start,render_end=end)
                     h.update_shot(root,shot)
+                    h.notify()
                     self.refresh()
             finally:
                 dialog.deleteLater()
@@ -1403,6 +1404,7 @@ class Panel(QtWidgets.QWidget):
             if ok:
                 with hou.undos.group('Edit SoulShot notes'):
                     shot.description=text;h.save(root,project)
+                h.notify()
                 self.refresh()
             return
         if column >= NOTES_COLUMN:
@@ -1439,6 +1441,7 @@ class Panel(QtWidgets.QWidget):
             with hou.undos.group('Change SoulShot workflow status'):
                 shot.status = new_status
                 h.save(root, project)
+            h.notify()
             self.refresh()
 
     @guarded

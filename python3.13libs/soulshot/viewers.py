@@ -1,57 +1,113 @@
 """Lightweight context-aware shot preview/navigation; no scene cooking."""
 import hou
 
-_last_pane=None
+_last_pane = None
 
 
 def context(pane):
     try:
-        pwd=pane.pwd()
-        if pwd is None:return None
-        category=pwd.childTypeCategory()
-        if category is not None and category.name()=='Lop':return 'stage'
-        path=pwd.path()
-        if path=='/obj' or path.startswith('/obj/'):return 'obj'
-        if path=='/stage' or path.startswith('/stage/'):return 'stage'
-    except hou.Error:return None  # A pane may still reference a closing network.
+        pwd = getattr(pane, 'pwd', lambda: None)()
+        if pwd is None:
+            return None
+        # Check comp first (comp networks or COP subnets under /stage or /out)
+        curr = pwd
+        while curr is not None and getattr(curr, 'path', lambda: '/')() != '/':
+            if hasattr(curr, 'userData'):
+                role = curr.userData(hou.text('soulshot.role') if hasattr(hou, 'text') else 'soulshot.role') or ''
+                if role.startswith('comp:'):
+                    return 'comp'
+            if hasattr(curr, 'type'):
+                t = curr.type()
+                tname = t.name() if hasattr(t, 'name') else str(t)
+                if tname in ('copnet', 'cop2net', 'img'):
+                    return 'comp'
+            curr = curr.parent() if hasattr(curr, 'parent') else None
+        category = getattr(pwd, 'childTypeCategory', lambda: None)()
+        cat_name = category.name() if hasattr(category, 'name') else ''
+        if cat_name in ('Cop2', 'CopNet', 'Cop'):
+            return 'comp'
+        if cat_name == 'Lop':
+            return 'stage'
+        path = pwd.path() if hasattr(pwd, 'path') else ''
+        if path == '/obj' or path.startswith('/obj/'):
+            return 'obj'
+        if path == '/stage' or path.startswith('/stage/'):
+            return 'stage'
+    except Exception:
+        return None
     return None
 
 
 def remember_context(pane):
     """Remember the last clicked work pane, including split OBJ/LOP desktops."""
     global _last_pane
-    if pane is not None and pane.type() in (hou.paneTabType.SceneViewer,hou.paneTabType.NetworkEditor):
-        if context(pane):_last_pane=pane
+    if pane is not None:
+        net_type = getattr(getattr(hou, 'paneTabType', None), 'NetworkEditor', None)
+        view_type = getattr(getattr(hou, 'paneTabType', None), 'SceneViewer', None)
+        ptype = getattr(pane, 'type', lambda: None)()
+        if ptype in (net_type, view_type) and context(pane):
+            _last_pane = pane
 
 
 def working_context():
-    panes=[p for p in hou.ui.paneTabs() if p.isCurrentTab() and
-           p.type() in (hou.paneTabType.SceneViewer,hou.paneTabType.NetworkEditor)]
-    hovered=hou.ui.paneTabUnderCursor()
+    net_type = getattr(getattr(hou, 'paneTabType', None), 'NetworkEditor', None)
+    view_type = getattr(getattr(hou, 'paneTabType', None), 'SceneViewer', None)
+    panes = [p for p in getattr(hou.ui, 'paneTabs', lambda: [])() if getattr(p, 'isCurrentTab', lambda: False)() and
+             getattr(p, 'type', lambda: None)() in (net_type, view_type)] if hasattr(hou, 'ui') else []
+    hovered = getattr(hou.ui, 'paneTabUnderCursor', lambda: None)() if hasattr(hou, 'ui') else None
     if hovered in panes:
-        value=context(hovered)
-        if value:return value
+        value = context(hovered)
+        if value:
+            return value
     if _last_pane in panes:
-        value=context(_last_pane)
-        if value:return value
+        value = context(_last_pane)
+        if value:
+            return value
     # A click in the SoulShot panel has no network PWD. The visible scene
     # viewer tells us whether the artist is animating in OBJ or in Solaris.
-    for kind in (hou.paneTabType.SceneViewer,hou.paneTabType.NetworkEditor):
+    for kind in (view_type, net_type):
+        if kind is None:
+            continue
         for pane in panes:
-            if pane.type()==kind:
-                value=context(pane)
-                if value:return value
+            if getattr(pane, 'type', lambda: None)() == kind:
+                value = context(pane)
+                if value:
+                    return value
     return 'stage'
 
 
-def show_shot(root,shot_id,mode):
-    """Select/display the final LOP only; never navigate a Network Editor.
+def show_shot(root, shot_id, mode):
+    """Context-aware shot navigation for the active Network Editor and viewers."""
+    from . import houdini as h, graph
 
-    OBJ visibility is maintained by activate/show_shot in obj_workspace.
-    Keep the artist's current OBJ/SOP selection and work location intact.
-    """
-    if mode!='stage':return
-    from . import houdini as h
-    node=h.tagged(root,'settings:'+shot_id)
-    if not node.isDisplayFlagSet():node.setDisplayFlag(True)
-    if not node.isCurrent() or not node.isSelected():node.setCurrent(True,clear_all_selected=True)
+    if mode == 'comp':
+        net_type = getattr(getattr(hou, 'paneTabType', None), 'NetworkEditor', None)
+        editors = [p for p in getattr(hou.ui, 'paneTabs', lambda: [])() if net_type is not None and getattr(p, 'type', lambda: None)() == net_type] if hasattr(hou, 'ui') else []
+        visible = [p for p in editors if getattr(p, 'isCurrentTab', lambda: False)()]
+        pane = visible[0] if visible else (editors[0] if editors else None)
+        comp = graph.optional(root, 'comp:' + shot_id)
+        if comp is not None and pane is not None:
+            pane.setPwd(comp)
+            out_node = graph.optional(root, 'comp_output:' + shot_id)
+            if out_node is not None:
+                pane.setCurrentNode(out_node)
+                try:
+                    pane.setVisibleBounds(hou.BoundingRect(
+                        out_node.position() - hou.Vector2((6, 4)),
+                        out_node.position() + hou.Vector2((6, 4))
+                    ))
+                except Exception:
+                    pass
+        return
+
+    if mode == 'obj':
+        return
+
+    if mode == 'stage':
+        node = graph.optional(root, 'settings:' + shot_id)
+        if node is not None:
+            if hasattr(node, 'isDisplayFlagSet') and not node.isDisplayFlagSet():
+                node.setDisplayFlag(True)
+            if hasattr(node, 'isCurrent') and (not node.isCurrent() or not node.isSelected()):
+                node.setCurrent(True, clear_all_selected=True)
+        return
