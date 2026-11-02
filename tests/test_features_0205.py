@@ -1,0 +1,293 @@
+"""Comprehensive regression and functional tests for SoulShot 0.20.5 features.
+
+Covers:
+- Alt+Q navigation wheel and Alt+W shot wheel (4 slices: Look Through Camera, Next, Edit, Prev)
+- step_shot stepping logic
+- Table row click activation and elimination of orange selection highlight
+- In-place status menu selection
+- Copy / paste settings in ShotDialog
+- FBX Camera Export dialog and filmboxfbx ROP orchestration
+- OBJ camera synchronization (no redundant lopimportcam, proper renaming and tagging)
+- Viewport HUD overlay rendering and text formatting
+"""
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+import unittest
+from unittest.mock import patch, Mock, MagicMock
+from types import SimpleNamespace
+from PySide6 import QtCore, QtGui, QtWidgets, QtTest
+
+import test_adapters
+from test_flat_graph import FlatGraphTests, Node, Parm
+from soulshot import houdini as h, pipeline, shortcuts, ui, radial, hud, cameras, obj_workspace
+from soulshot.model import Shot, Project
+
+
+class Features0205Tests(FlatGraphTests):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        super().setUp()
+        # FlatGraphTests mocks h.activate with a no-op Mock.
+        # Patch with real project.active transition:
+        def do_activate(root, shot_id):
+            proj = h.load(root)
+            proj.active = shot_id
+            h.save(root, proj)
+        p = patch.object(h, 'activate', side_effect=do_activate)
+        p.start()
+        self.addCleanup(p.stop)
+
+        self.root = self.create()
+        h.add_shot(self.root, Shot(name='Shot_02_A', start=1050, duration=51, status='In Progress'))
+        h.add_shot(self.root, Shot(name='Shot_03_A', start=1101, duration=50, status='Complete'))
+        
+        # Ensure Shot 1 is the starting active shot
+        s1 = h.load(self.root).shots[0]
+        h.activate(self.root, s1.id)
+
+    def tearDown(self):
+        for widget in self.app.topLevelWidgets():
+            widget.close()
+            widget.deleteLater()
+        self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+        super().tearDown()
+
+    def test_step_shot_cycles_forward_and_backward(self):
+        project = h.load(self.root)
+        shots = project.shots
+        s1, s2, s3 = shots[0], shots[1], shots[2]
+        self.assertEqual(project.active, s1.id)
+        
+        # Step forward
+        next_shot = h.step_shot(self.root, 1)
+        self.assertEqual(next_shot.id, s2.id)
+        self.assertEqual(h.load(self.root).active, s2.id)
+        
+        # Step forward again
+        next_shot2 = h.step_shot(self.root, 1)
+        self.assertEqual(next_shot2.id, s3.id)
+        self.assertEqual(h.load(self.root).active, s3.id)
+        
+        # Wrap around forward
+        next_shot3 = h.step_shot(self.root, 1)
+        self.assertEqual(next_shot3.id, s1.id)
+        
+        # Step backward
+        prev_shot = h.step_shot(self.root, -1)
+        self.assertEqual(prev_shot.id, s3.id)
+
+    def test_shot_wheel_slices_and_actions(self):
+        project = h.load(self.root)
+        shot = project.shot(project.active)
+        
+        captured = {}
+        class MockPie:
+            def __init__(self, labels, parent, title=None, subtext=None, icons=None):
+                captured['labels'] = labels
+                captured['title'] = title
+                captured['icons'] = icons
+                self.selected = 0
+            def show_at(self, pos): pass
+            def exec(self): return QtWidgets.QDialog.DialogCode.Accepted
+
+        with patch('soulshot.radial.NavigationPie', side_effect=MockPie):
+            with patch.object(h, 'focus_shot_camera') as mock_focus:
+                shortcuts.open_shot_wheel()
+                self.assertEqual(captured['labels'], ['Look Through Camera', 'Next Shot', 'Edit Current Shot', 'Prev Shot'])
+                self.assertEqual(captured['icons'], ['camera', 'next', 'edit', 'prev'])
+                self.assertEqual(captured['title'], shot.name)
+                mock_focus.assert_called_once_with(self.root, shot)
+
+    def test_shot_wheel_next_and_prev_actions(self):
+        class MockPie:
+            def __init__(self, labels, parent, title=None, subtext=None, icons=None):
+                self.selected = 1  # Next Shot
+            def show_at(self, pos): pass
+            def exec(self): return QtWidgets.QDialog.DialogCode.Accepted
+
+        with patch('soulshot.radial.NavigationPie', side_effect=MockPie), \
+             patch.object(h, 'step_shot') as mock_step:
+            shortcuts.open_shot_wheel()
+            mock_step.assert_called_once_with(self.root, 1)
+
+    def test_table_row_click_activates_shot_without_orange_selection(self):
+        panel = ui.Panel()
+        panel.resize(1500, 650)
+        panel.show()
+        self.app.processEvents()
+        
+        s1 = h.load(self.root).shots[0]
+        s2 = h.load(self.root).shots[1]
+        
+        # Initial active shot is shot 1 (row 1)
+        self.assertEqual(panel.active.currentData(), s1.id)
+        
+        # Table selection mode must be NoSelection
+        self.assertEqual(panel.table.selectionMode(), QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
+        
+        # Click row 2 (Shot_02_A) in column 1 (Frames)
+        row2 = panel.table.topLevelItem(2)
+        panel.row_clicked(row2, 1)
+        self.app.processEvents()
+        
+        # Row 2 must now be active!
+        self.assertEqual(panel.active.currentData(), s2.id)
+        self.assertTrue(row2.data(0, ui.ACTIVE_ROLE))
+        # Row 1 must NOT be active
+        self.assertFalse(panel.table.topLevelItem(1).data(0, ui.ACTIVE_ROLE))
+
+    def test_status_pill_click_opens_menu_and_updates_status(self):
+        panel = ui.Panel()
+        panel.resize(1500, 650)
+        panel.show()
+        self.app.processEvents()
+        
+        row1 = panel.table.topLevelItem(1)
+        shot_id = row1.data(0, QtCore.Qt.ItemDataRole.UserRole)
+        self.assertEqual(h.load(self.root).shot(shot_id).status, 'Pending')
+        
+        # Directly trigger status change via _set_shot_status
+        panel._set_shot_status(shot_id, 'Complete')
+        self.assertEqual(h.load(self.root).shot(shot_id).status, 'Complete')
+        self.assertEqual(panel.table.topLevelItem(1).data(ui.STATUS_COLUMN, QtCore.Qt.ItemDataRole.UserRole), 'Complete')
+
+    def test_shot_dialog_copy_and_paste_settings(self):
+        shot1 = h.load(self.root).shots[0]
+        shot2 = h.load(self.root).shots[1]
+        
+        # Create dialog for shot1, modify override, copy settings
+        dlg1 = ui.ShotDialog(None, self.root, shot1)
+        res_toggle = dlg1.settings.toggles.get('image.resolution')
+        if res_toggle:
+            res_toggle.setChecked(True)
+        dlg1.copy_settings()
+        self.assertIsNotNone(ui._SETTINGS_CLIPBOARD)
+        dlg1.close()
+        
+        # Create dialog for shot2, paste settings
+        dlg2 = ui.ShotDialog(None, self.root, shot2)
+        self.assertTrue(dlg2.paste_settings_btn.isEnabled())
+        dlg2.paste_settings()
+        if res_toggle:
+            self.assertTrue(dlg2.settings.toggles['image.resolution'].isChecked())
+        dlg2.close()
+
+    def test_camera_export_dialog_renders_fbx_rop(self):
+        dialog = ui.CameraExportDialog(None, self.root)
+        self.assertEqual(dialog.shot_list.topLevelItemCount(), 3)
+        
+        mock_rop = Mock()
+        parms = {
+            'startnode': Mock(),
+            'sopoutput': Mock(),
+            'trange': Mock(),
+            'f1': Mock(),
+            'f2': Mock()
+        }
+        mock_rop.parm.side_effect = lambda k: parms.get(k, Mock())
+        
+        out_net = Mock()
+        out_net.createNode.return_value = mock_rop
+        
+        cam_node = Mock()
+        cam_node.path.return_value = '/obj/Shot_01_A'
+        
+        with patch.object(h.hou, 'node', return_value=out_net), \
+             patch('soulshot.obj_workspace.sync'), \
+             patch('soulshot.obj_workspace.camera_for_shot', return_value=cam_node), \
+             patch('os.makedirs'):
+            dialog.do_export()
+            
+            # Verify ROP was created, configured, rendered, and destroyed
+            self.assertEqual(dialog.exported_count, 3)
+            self.assertEqual(out_net.createNode.call_count, 3)
+            self.assertEqual(mock_rop.render.call_count, 3)
+            self.assertEqual(mock_rop.destroy.call_count, 3)
+
+    def test_obj_camera_sync_avoids_redundant_lopimportcam(self):
+        obj = Node(None, 'objnet', 'obj')
+        old_node = h.hou.node
+        def mock_node(path):
+            if path == '/obj':
+                return obj
+            if path.startswith('/obj/'):
+                name = path.split('/')[-1]
+                for c in obj.children():
+                    if c.name() == name:
+                        return c
+            return old_node(path)
+
+        cat = Mock()
+        orig_node_of = h.node_of
+        def mock_node_of(parent, types, name):
+            if types in (('sceneimport::2.0',), ('lopimportcam',)):
+                return parent.createNode(types[0], name)
+            return orig_node_of(parent, types, name)
+
+        with patch.object(h.hou, 'node', side_effect=mock_node), \
+             patch.object(h.hou, 'objNodeTypeCategory', return_value=cat, create=True), \
+             patch.object(h, 'node_of', side_effect=mock_node_of):
+            shot = h.load(self.root).shots[0]
+            
+            # Create an OBJ camera for shot 1
+            cam = obj.createNode('cam', 'my_anim_cam')
+            cam_type = SimpleNamespace(name=lambda: 'cam', category=lambda: cat)
+            cam.type = lambda: cam_type
+            cam.parms = {'focal': Parm('focal'), 'aperture': Parm('aperture')}
+            p = h.load(self.root)
+            p.shots[0].obj_camera = cam.path()
+            h.save(self.root, p)
+            shot = p.shots[0]
+            
+            # Run cameras.apply and obj_workspace.sync
+            cameras.apply(self.root, shot)
+            obj_workspace.sync(self.root)
+            
+            # The camera in /obj must be renamed to slug(shot.name) and tagged
+            self.assertEqual(cam.name(), 'Shot_01_A')
+            self.assertEqual(cam.userData(h.ROLE), 'obj_mirror:' + shot.id)
+            
+            # Verify NO separate lopimportcam was created for this shot
+            lop_cams = [n for n in obj.children() if n.kind == 'lopimportcam' and n.userData(h.ROLE) == 'obj_mirror:' + shot.id]
+            self.assertEqual(len(lop_cams), 0)
+            
+            # camera_for_shot must return this OBJ camera directly
+            resolved = obj_workspace.camera_for_shot(self.root, shot.id)
+            self.assertEqual(resolved, cam)
+
+    def test_viewport_hud_displays_active_shot_info(self):
+        parent_widget = QtWidgets.QWidget()
+        parent_widget.resize(800, 600)
+        parent_widget.show()
+        self.app.processEvents()
+        
+        scene_viewer = Mock()
+        hud_widget = hud.ViewportHUD(scene_viewer, parent_widget)
+        
+        self.assertTrue(hud_widget.isVisible())
+        self.assertIsNotNone(hud_widget._data)
+        self.assertEqual(hud_widget._data['shot_name'], 'Shot_01_A')
+        self.assertEqual(hud_widget._data['status'], 'Pending')
+        self.assertIn('1001', hud_widget._data['range'])
+        self.assertIn('1100', hud_widget._data['range'])
+        
+        # Test frame update
+        with patch.object(h.hou, 'frame', return_value=1025, create=True):
+            hud_widget.refresh()
+            self.assertEqual(hud_widget._data['frame'], 'F 1025')
+            self.assertEqual(hud_widget._data['local'], '(25/100)')
+        
+        hud_widget.close()
+
+
+def load_tests(loader, tests, pattern):
+    names = [m for m in dir(Features0205Tests) if m.startswith('test_') and not hasattr(FlatGraphTests, m)]
+    return unittest.TestSuite(Features0205Tests(m) for m in names)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -34,7 +34,7 @@ def rounded_sector(center,inner,outer,start,end,radius):
 
 
 def draw_icon(painter,rect,index):
-    """Eight monochromatic vector symbols; the caller supplies the theme pen."""
+    """Monochromatic vector symbols; the caller supplies the theme pen."""
     painter.save();painter.translate(rect.topLeft());painter.scale(rect.width()/24,rect.height()/24)
     line=lambda a,b:painter.drawLine(QtCore.QPointF(*a),QtCore.QPointF(*b))
     def polygon(points):
@@ -42,7 +42,7 @@ def draw_icon(painter,rect,index):
     if index==0:
         polygon([(3,7),(12,2),(21,7),(21,17),(12,22),(3,17)])
         for a,b in [((3,7),(12,12)),((21,7),(12,12)),((12,12),(12,22))]:line(a,b)
-    elif index==1:
+    elif index==1 or index=='camera':
         painter.drawRoundedRect(QtCore.QRectF(2,8,15,12),2,2)
         polygon([(17,11),(23,8),(23,20),(17,17)])
         for x in (6,13):painter.drawEllipse(QtCore.QPointF(x,5),3,3)
@@ -64,6 +64,16 @@ def draw_icon(painter,rect,index):
         painter.drawRoundedRect(QtCore.QRectF(2,8,14,14),2,2)
     elif index==6:
         polygon([(2,5),(12,12),(2,19)]);polygon([(12,5),(22,12),(12,19)])
+    elif index=='next':
+        polygon([(6,5),(14,12),(6,19)])
+        polygon([(13,5),(21,12),(13,19)])
+    elif index=='prev':
+        polygon([(11,5),(3,12),(11,19)])
+        polygon([(18,5),(10,12),(18,19)])
+    elif index=='edit':
+        line((3,6),(21,6));line((3,18),(21,18))
+        painter.drawRoundedRect(QtCore.QRectF(13,3,4,6),1,1)
+        painter.drawRoundedRect(QtCore.QRectF(7,15,4,6),1,1)
     else:
         line((12,6),(5,18));line((12,6),(20,18))
         for x,y in ((12,4),(4,20),(21,20)):painter.drawEllipse(QtCore.QPointF(x,y),3,3)
@@ -71,12 +81,13 @@ def draw_icon(painter,rect,index):
 
 
 class NavigationPie(QtWidgets.QDialog):
-    def __init__(self,labels,parent):
+    def __init__(self,labels,parent,title='Navigate',subtext='Esc closes',icons=None):
         super().__init__(parent,QtCore.Qt.WindowType.Popup | QtCore.Qt.WindowType.FramelessWindowHint |
                          QtCore.Qt.WindowType.NoDropShadowWindowHint)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground,True)
         self.setAutoFillBackground(False)
         self.labels=labels;self.selected=-1;self.hovered=-1
+        self.title=title;self.subtext=subtext;self.icons=icons
         if parent is not None:self.setFont(parent.font())
         self.ensurePolished()
         self.scale=.9*max(1.,self.fontMetrics().height()/16.)
@@ -161,7 +172,8 @@ class NavigationPie(QtWidgets.QDialog):
             ink=ui_style.readable(fill,c['text']) if self.isEnabled() else c['disabled']
             painter.setPen(QtGui.QPen(ink,1.4));painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
             anchor=self.center+self._directions[i]*((self.outer+self.inner)/2+4*self.scale)
-            draw_icon(painter,QtCore.QRectF(anchor.x()-icon/2,anchor.y()-icon-fh/2-5*self.scale,icon,icon),i)
+            icon_id=self.icons[i] if self.icons and i<len(self.icons) else i
+            draw_icon(painter,QtCore.QRectF(anchor.x()-icon/2,anchor.y()-icon-fh/2-5*self.scale,icon,icon),icon_id)
             painter.setPen(ink)
             align=QtCore.Qt.AlignmentFlag.AlignCenter
             painter.drawText(QtCore.QRectF(anchor.x()-42*self.scale,anchor.y()-fh/2,84*self.scale,fh),align,str(i+1))
@@ -174,9 +186,11 @@ class NavigationPie(QtWidgets.QDialog):
         ink=ui_style.readable(c['hub'],c['text']) if self.isEnabled() else c['disabled']
         painter.setPen(ink);font=painter.font();font.setBold(True);painter.setFont(font)
         fh=self.fontMetrics().height();cx,cy=self.center.x(),self.center.y()
-        painter.drawText(QtCore.QRectF(cx-hub,cy-fh,2*hub,fh),QtCore.Qt.AlignmentFlag.AlignCenter,'Navigate')
+        title_font=ui_style.scaled_font(font, min(1.0, 14.0 / max(10, len(self.title) * 1.2)))
+        painter.setFont(title_font)
+        painter.drawText(QtCore.QRectF(cx-hub+2,cy-fh,2*hub-4,fh),QtCore.Qt.AlignmentFlag.AlignCenter,self.title)
         font=ui_style.scaled_font(font,.9);font.setBold(False);painter.setFont(font)
-        painter.drawText(QtCore.QRectF(cx-hub,cy+3*self.scale,2*hub,fh),QtCore.Qt.AlignmentFlag.AlignCenter,'Esc closes')
+        painter.drawText(QtCore.QRectF(cx-hub,cy+3*self.scale,2*hub,fh),QtCore.Qt.AlignmentFlag.AlignCenter,self.subtext)
 
     def mouseMoveEvent(self,event):self.set_hovered(self.hit(event.position()))
 

@@ -1,4 +1,7 @@
 """Native Qt panel with narrowly scoped shot-list accents."""
+import copy
+import os
+from pathlib import Path
 from dataclasses import replace
 from functools import wraps
 import traceback
@@ -6,10 +9,12 @@ import hou
 from PySide6 import QtCore, QtWidgets, QtGui
 from .widgets import combo_box, ComboBoxBase
 from . import aovs
-from .model import Project, Shot, next_shot_name, shot_sort_key
+from .model import Project, Shot, next_shot_name, shot_sort_key, slug
 from . import houdini as h, batch, resolutions
 from . import ui_style, status as workflow
 from .theme import color as theme_color
+
+_SETTINGS_CLIPBOARD = None
 
 from .pipeline import SECTIONS as PIPELINE
 RENDER_RANGE_COLUMN = 2
@@ -77,8 +82,12 @@ class CenteredChecks(QtWidgets.QStyledItemDelegate):
         self.initStyleOption(opt,index)
         opt.font.setUnderline(False);opt.font.setStrikeOut(False)
         palette=opt.palette
-        if index.data(ACTIVE_ROLE) and not opt.state & QtWidgets.QStyle.StateFlag.State_Selected:
+        opt.state &= ~QtWidgets.QStyle.StateFlag.State_Selected
+        opt.state &= ~QtWidgets.QStyle.StateFlag.State_HasFocus
+        if index.data(ACTIVE_ROLE):
             opt.backgroundBrush=QtGui.QBrush(ui_style.mix(palette.base().color(),palette.highlight().color(),.20))
+        else:
+            opt.backgroundBrush=QtGui.QBrush(palette.base().color())
         is_status=index.column()==STATUS_COLUMN and index.data(QtCore.Qt.ItemDataRole.UserRole) is not None
         is_check=index.column() in (RENDER_COLUMN,COMP_COLUMN,PREVIEW_COLUMN)
         if is_status:opt.text=''
@@ -91,7 +100,7 @@ class CenteredChecks(QtWidgets.QStyledItemDelegate):
         painter.save()
         painter.setFont(opt.font)
         if name is not None:
-            ink=palette.highlightedText().color() if opt.state & QtWidgets.QStyle.StateFlag.State_Selected else palette.text().color()
+            ink=palette.text().color()
             painter.setPen(ink)
             text_rect=opt.rect.adjusted(12,0,-6,0)
             painter.drawText(text_rect,QtCore.Qt.AlignmentFlag.AlignVCenter,
@@ -383,6 +392,149 @@ class RenderRangeDialog(QtWidgets.QDialog):
         self.accept()
 
 
+class CameraExportDialog(QtWidgets.QDialog):
+    """Batch export cameras from /obj for selected shots using Filmbox FBX."""
+    def __init__(self, parent, root):
+        super().__init__(parent)
+        self.root = root
+        self.project = h.load(root)
+        self.exported_count = 0
+        self.exported_dir = ''
+        ui_style.install(self)
+        self.setWindowTitle('Export FBX Cameras')
+        self.resize(520, 460)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 16)
+        layout.setSpacing(12)
+        dialog_heading(layout, 'Export FBX Cameras',
+                       'Export camera animations from /obj to FBX files for external 3D software.')
+        
+        dir_box = QtWidgets.QGroupBox('Export directory')
+        dir_layout = QtWidgets.QHBoxLayout(dir_box)
+        default_dir = os.path.join(self.project.output_root or '$HIP', 'export', 'cameras').replace('\\', '/')
+        self.directory = QtWidgets.QLineEdit(default_dir)
+        button('Browse...', self.browse_folder, dir_layout)
+        dir_layout.insertWidget(0, self.directory, 1)
+        layout.addWidget(dir_box)
+        
+        shots_box = QtWidgets.QGroupBox('Select shots to export')
+        shots_layout = QtWidgets.QVBoxLayout(shots_box)
+        
+        btn_bar = QtWidgets.QHBoxLayout()
+        button('Select All', self.select_all, btn_bar)
+        button('Deselect All', self.deselect_all, btn_bar)
+        btn_bar.addStretch(1)
+        shots_layout.addLayout(btn_bar)
+        
+        self.shot_list = QtWidgets.QTreeWidget()
+        self.shot_list.setHeaderLabels(['Shot', 'Frames', 'Source Camera'])
+        self.shot_list.setRootIsDecorated(False)
+        self.shot_list.setAlternatingRowColors(True)
+        from .model import shot_sort_key
+        for shot in sorted(self.project.shots, key=shot_sort_key):
+            cam_src = shot.obj_camera if shot.obj_camera else (shot.camera or 'LOP default')
+            frames_str = f"{shot.start} - {shot.end} ({shot.duration}f)"
+            item = QtWidgets.QTreeWidgetItem([shot.name, frames_str, cam_src])
+            item.setData(0, QtCore.Qt.ItemDataRole.UserRole, shot.id)
+            item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(0, QtCore.Qt.CheckState.Checked)
+            self.shot_list.addTopLevelItem(item)
+        self.shot_list.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.shot_list.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.shot_list.header().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        shots_layout.addWidget(self.shot_list)
+        layout.addWidget(shots_box, 1)
+        
+        self.message = QtWidgets.QLabel()
+        self.message.setWordWrap(True)
+        layout.addWidget(self.message)
+        
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
+                                             QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText('Export FBX')
+        buttons.accepted.connect(self.do_export)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        ui_style.dialog_buttons(buttons)
+
+    def select_all(self):
+        for i in range(self.shot_list.topLevelItemCount()):
+            self.shot_list.topLevelItem(i).setCheckState(0, QtCore.Qt.CheckState.Checked)
+
+    def deselect_all(self):
+        for i in range(self.shot_list.topLevelItemCount()):
+            self.shot_list.topLevelItem(i).setCheckState(0, QtCore.Qt.CheckState.Unchecked)
+
+    def browse_folder(self):
+        picker = QtWidgets.QFileDialog(self, 'Select export directory')
+        picker.setFileMode(QtWidgets.QFileDialog.FileMode.Directory)
+        expand = getattr(hou, 'expandString', lambda s: os.path.expandvars(s))
+        curr = expand(self.directory.text().strip())
+        if curr and os.path.exists(curr):
+            picker.setDirectory(curr)
+        if picker.exec() and picker.selectedFiles():
+            from .paths import preserve_alias
+            chosen = picker.selectedFiles()[0]
+            self.directory.setText(preserve_alias(chosen, self.directory.text().strip() or '$HIP'))
+
+    def do_export(self):
+        selected_ids = []
+        for i in range(self.shot_list.topLevelItemCount()):
+            item = self.shot_list.topLevelItem(i)
+            if item.checkState(0) == QtCore.Qt.CheckState.Checked:
+                selected_ids.append(item.data(0, QtCore.Qt.ItemDataRole.UserRole))
+        if not selected_ids:
+            self.message.setText('Please select at least one shot to export.')
+            return
+        
+        raw_dir = self.directory.text().strip()
+        if not raw_dir:
+            self.message.setText('Please specify an export directory.')
+            return
+        expand = getattr(hou, 'expandString', lambda s: os.path.expandvars(s))
+        out_dir = expand(raw_dir)
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+        except OSError as exc:
+            self.message.setText(f"Cannot create directory: {exc}")
+            return
+        
+        from . import obj_workspace
+        obj_workspace.sync(self.root)
+        out = hou.node('/out')
+        if out is None:
+            self.message.setText("Houdini /out network is unavailable.")
+            return
+        
+        exported = 0
+        errors = []
+        for sid in selected_ids:
+            shot = self.project.shot(sid)
+            try:
+                cam = obj_workspace.camera_for_shot(self.root, shot.id)
+                out_path = os.path.join(out_dir, f"{slug(shot.name)}_cam.fbx").replace('\\', '/')
+                rop = out.createNode('filmboxfbx', f'fbx_cam_{slug(shot.name)}')
+                try:
+                    rop.parm('startnode').set(cam.path())
+                    rop.parm('sopoutput').set(out_path)
+                    rop.parm('trange').set(1)
+                    rop.parm('f1').set(shot.start)
+                    rop.parm('f2').set(shot.end)
+                    rop.render(frame_range=(shot.start, shot.end), verbose=False)
+                    exported += 1
+                finally:
+                    rop.destroy()
+            except Exception as exc:
+                errors.append(f"{shot.name}: {exc}")
+        
+        self.exported_count = exported
+        self.exported_dir = raw_dir
+        if errors:
+            self.message.setText(f"Exported {exported} camera(s) with errors:\n" + "\n".join(errors[:4]))
+        else:
+            self.accept()
+
+
 class ShotDialog(QtWidgets.QDialog):
     def __init__(self, parent, root, shot, is_new=False):
         super().__init__(parent)
@@ -485,7 +637,10 @@ class ShotDialog(QtWidgets.QDialog):
         ui_style.dialog_buttons(buttons)
         if not is_new:
             action_row=QtWidgets.QHBoxLayout()
-            button('Copy render settings...',self.copy_render,action_row)
+            button('Copy settings',self.copy_settings,action_row)
+            self.paste_settings_btn=button('Paste settings',self.paste_settings,action_row)
+            self.paste_settings_btn.setEnabled(_SETTINGS_CLIPBOARD is not None)
+            button('Copy from shot...',self.copy_render,action_row)
             sharing.addLayout(action_row)
         sharing.addStretch(1)
         self.start.valueChanged.connect(self.timing)
@@ -495,12 +650,52 @@ class ShotDialog(QtWidgets.QDialog):
 
     @guarded
     def browse_obj_camera(self):
-        path=hou.ui.selectNode(initial_node=self.obj_camera.text() or '/obj',
-                               node_type_filter=hou.nodeTypeFilter.ObjCamera)
+        curr_text = self.obj_camera.text().strip()
+        init_node = hou.node(curr_text) if curr_text else hou.node('/obj')
+        if init_node is None:
+            init_node = hou.node('/obj')
+        cam_filter = getattr(getattr(hou, 'nodeTypeFilter', None), 'ObjCamera', None)
+        kwargs = {}
+        if init_node is not None:
+            kwargs['initial_node'] = init_node
+        if cam_filter is not None:
+            kwargs['node_type_filter'] = cam_filter
+        path = hou.ui.selectNode(**kwargs)
         if path:
             from .cameras import validate_source
             validate_source(path)
             self.obj_camera.setText(path)
+
+    def copy_settings(self):
+        global _SETTINGS_CLIPBOARD
+        overrides = self.settings.values()
+        checked = {k: self.settings.toggles[k].isChecked() for k in self.settings.toggles}
+        _SETTINGS_CLIPBOARD = {
+            'overrides': copy.deepcopy(overrides),
+            'checked': checked,
+            'source_name': self.original.name
+        }
+        self.message.setText(f"Copied render settings from {self.original.name}.")
+        if hasattr(self, 'paste_settings_btn'):
+            self.paste_settings_btn.setEnabled(True)
+
+    def paste_settings(self):
+        global _SETTINGS_CLIPBOARD
+        if not _SETTINGS_CLIPBOARD:
+            return
+        overrides = _SETTINGS_CLIPBOARD['overrides']
+        checked = _SETTINGS_CLIPBOARD['checked']
+        for key, widget in self.settings.controls.items():
+            if key in checked:
+                self.settings.toggles[key].setChecked(checked[key])
+            if key == 'output_root' and key in overrides:
+                self.settings.set_value(widget, overrides[key])
+            elif '.' in key:
+                group, name = key.split('.', 1)
+                if group in overrides and name in overrides[group]:
+                    self.settings.set_value(widget, overrides[group][name])
+        self.settings.denoise_state()
+        self.message.setText(f"Pasted render settings from {_SETTINGS_CLIPBOARD.get('source_name', 'clipboard')}.")
 
     @guarded
     def copy_render(self):
@@ -687,6 +882,8 @@ class Panel(QtWidgets.QWidget):
         self._refreshing = False
         from .shortcuts import install
         install()
+        from .hud import install as install_hud
+        install_hud()
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(8,8,8,8)
         self.splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
@@ -714,7 +911,7 @@ class Panel(QtWidgets.QWidget):
         maintenance = self.maintenance = QtWidgets.QGroupBox('Scene tools')
         tools = QtWidgets.QVBoxLayout(maintenance)
         button('Update',self.update_pipeline,tools)
-        button('Organize networks',self.organize_nodes,tools)
+        button('Export FBX cameras...',self.export_fbx_cameras,tools)
         button('Validate scene',self.validate,tools)
         button('Refresh panel',self.refresh,tools)
         scene.addWidget(maintenance)
@@ -746,7 +943,7 @@ class Panel(QtWidgets.QWidget):
         self.table.setItemDelegate(CenteredChecks(self.table))
         self.table.setRootIsDecorated(False)
         self.table.setAlternatingRowColors(True)
-        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
         self.table.setUniformRowHeights(True)
         self.table.header().setStretchLastSection(False)
         self.table.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Interactive)
@@ -1074,9 +1271,7 @@ class Panel(QtWidgets.QWidget):
             if shot.status not in choices:choices.append(shot.status)
             value,ok=QtWidgets.QInputDialog.getItem(self,'Shot status',shot.name,choices,choices.index(shot.status),False)
             if ok and value!=shot.status:
-                with hou.undos.group('Change SoulShot workflow status'):
-                    shot.status=value;h.save(root,project)
-                self.refresh()
+                self._set_shot_status(shot.id,value)
             return
         if column==RENDER_RANGE_COLUMN:
             root=self.root();sid=item.data(0,QtCore.Qt.ItemDataRole.UserRole)
@@ -1105,6 +1300,48 @@ class Panel(QtWidgets.QWidget):
         with ui_style.modal(ShotDialog(self,root,shot)) as dialog:
             if dialog.exec():h.update_shot(root,dialog.value())
 
+    def show_status_menu(self, item):
+        if item is None or item is self.bulk_row:
+            return
+        root = self.root()
+        project = h.load(root)
+        shot_id = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
+        shot = project.shot(shot_id)
+        menu = QtWidgets.QMenu(self.table)
+        choices = list(workflow.STATES)
+        if shot.status not in choices:
+            choices.append(shot.status)
+        for st in choices:
+            action = menu.addAction(st)
+            action.setCheckable(True)
+            if st == shot.status:
+                action.setChecked(True)
+            action.triggered.connect(lambda checked=False, val=st, sid=shot_id: self._set_shot_status(sid, val))
+        menu.exec(QtGui.QCursor.pos())
+
+    def _set_shot_status(self, shot_id, new_status):
+        root = self.root()
+        project = h.load(root)
+        shot = project.shot(shot_id)
+        if shot.status != new_status:
+            with hou.undos.group('Change SoulShot workflow status'):
+                shot.status = new_status
+                h.save(root, project)
+            self.refresh()
+
+    @guarded
+    def export_fbx_cameras(self):
+        root = self.root()
+        project = h.load(root)
+        if not project.shots:
+            self.message.setText("No shots to export cameras for.")
+            return
+        with ui_style.modal(CameraExportDialog(self, root)) as dialog:
+            if dialog.exec():
+                count = getattr(dialog, 'exported_count', 0)
+                out_dir = getattr(dialog, 'exported_dir', '')
+                self.message.setText(f"Exported {count} FBX camera(s) to {out_dir}.")
+
     @guarded
     def activate(self,*_):
         if not self._refreshing and self.active.currentData():
@@ -1119,7 +1356,6 @@ class Panel(QtWidgets.QWidget):
                 for index in range(self.table.topLevelItemCount()):
                     item = self.table.topLevelItem(index)
                     if item.data(0,QtCore.Qt.ItemDataRole.UserRole) == shot_id:
-                        self.table.setCurrentItem(item,0,QtCore.QItemSelectionModel.SelectionFlag.ClearAndSelect)
                         self.table.scrollToItem(item)
                         break
 
@@ -1138,13 +1374,23 @@ class Panel(QtWidgets.QWidget):
             self.schedule_refresh()
 
     def row_clicked(self,item,column):
-        if item is None or item is self.bulk_row or column not in (0,1,3):
+        if item is None or item is self.bulk_row:
+            return
+        if column == STATUS_COLUMN:
+            self.show_status_menu(item)
+            return
+        if column in (RENDER_COLUMN, COMP_COLUMN, PREVIEW_COLUMN):
+            return
+        if column == EDIT_COLUMN:
+            shot_id = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
+            self.edit_by_id(shot_id)
             return
         if not self._refreshing:
             self._row_activating = True
             try:
                 self.active.setCurrentIndex(self.active.findData(item.data(0,QtCore.Qt.ItemDataRole.UserRole)))
             finally:
+                self._row_activating = False
                 self._row_activating = False
 
     def step(self,delta):

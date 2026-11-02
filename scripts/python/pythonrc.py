@@ -6,3 +6,6 @@ if hou.isUIAvailable():
 
     from soulshot.shortcuts import install as install_shortcuts
     install_shortcuts()
+
+    from soulshot.hud import install as install_hud
+    install_hud()

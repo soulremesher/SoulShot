@@ -29,8 +29,23 @@ def apply(root,shot):
                 parm=importer.parm(name)
                 if parm.unexpandedString()!='':parm.set('')
             shot.camera=native.parm('primpath').evalAsString()
+        obj=hou.node('/obj')
+        if obj is not None:
+            owner=h._read(root).id
+            for n in obj.children():
+                if n.userData(h.OWNER)==owner and n.userData(h.ROLE)=='obj_mirror:'+shot.id:
+                    if n.type().name().split('::')[0]!='lopimportcam':
+                        n.destroyUserData(h.ROLE);n.destroyUserData(h.OWNER)
         return
     source=validate_source(shot.obj_camera)
+    expected_name=h.slug(shot.name)
+    if source.name()!=expected_name:
+        source.setName(expected_name,unique_name=True)
+        shot.obj_camera=source.path()
+        proj=h.load(root)
+        proj.shot(shot.id).obj_camera=source.path()
+        h.save(root,proj)
+    h.tag(source,h.load(root),'obj_mirror:'+shot.id)
     if native.parm('primpath') is None:
         raise ValueError('The shot needs its original LOP Camera node before linking an OBJ camera.')
     created=importer is None

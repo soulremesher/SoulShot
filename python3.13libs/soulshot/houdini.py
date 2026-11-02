@@ -1293,6 +1293,23 @@ def activate(root, shot_id):
     notify()
 
 
+def step_shot(root, delta):
+    """Step to previous (-1) or next (+1) shot in sequence order."""
+    project = _read(root)
+    if not project.shots:
+        return None
+    from .model import shot_sort_key
+    ordered = sorted(project.shots, key=shot_sort_key)
+    current_idx = 0
+    for idx, s in enumerate(ordered):
+        if s.id == project.active:
+            current_idx = idx
+            break
+    target = ordered[(current_idx + delta) % len(ordered)]
+    activate(root, target.id)
+    return target
+
+
 def scene_loading():
     """Ignore intermediate graph events while Houdini replaces the HIP network."""
     hip=getattr(hou,'hipFile',None)

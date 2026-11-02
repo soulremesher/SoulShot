@@ -69,11 +69,16 @@ def sync_rigs(project,shot,animation,warnings):
 def camera_for_shot(root,shot_id):
     """Resolve by immutable identity, repairing only managed camera source paths."""
     project=h._read(root);shot=project.shot(shot_id)
-    source=h.tagged(root,'terminal:camera_anim:'+shot.id)
+    if shot.obj_camera:
+        cam=hou.node(shot.obj_camera)
+        if cam is not None:return cam
     obj=hou.node('/obj')
     if obj is None:raise ValueError('OBJ context is unavailable for the shot camera.')
     matches=[n for n in owned(root) if n.userData(h.ROLE)=='obj_mirror:'+shot.id]
     if len(matches)>1:raise ValueError(shot.name+': duplicate managed OBJ cameras; camera selection cancelled.')
+    if matches and shot.obj_camera:
+        return matches[0]
+    source=h.tagged(root,'terminal:camera_anim:'+shot.id)
     created=not matches
     if matches:
         node=matches[0]
@@ -107,22 +112,38 @@ def sync(root):
             node.setComment('SoulShot: shot removed. Animation preserved for manual recovery.')
     warnings=[]
     for shot in sorted(project.shots,key=shot_sort_key):
-        try:source=h.tagged(root,'terminal:camera_anim:'+shot.id)
-        except ValueError:
-            warnings.append(shot.name+': camera section output missing; use Update to repair its boundary.')
-            continue
         role='obj_mirror:'+shot.id;node=roles.get(role)
-        if node is None:
-            node=h.tag(h.node_of(obj,('lopimportcam',),slug(shot.name)),project,role)
-        elif node.type().name().split('::')[0]!='lopimportcam':
-            warnings.append(node.path()+': managed camera type was changed; preserved unchanged.')
-            continue
-        if node.name()!=slug(shot.name):node.setName(slug(shot.name),unique_name=True)
-        # Local section OUT includes the camera, imported OBJ source and focus
-        # opinions, regardless of the active shot switch farther downstream.
-        for name,value in (('loppath',source.path()),('primpath',shot.camera)):
-            parm=node.parm(name)
-            if parm.rawValue()!=value:parm.set(value,follow_parm_reference=False)
+        if shot.obj_camera:
+            obj_cam=hou.node(shot.obj_camera)
+            if obj_cam is not None:
+                if node is not None and node!=obj_cam:
+                    node.destroy();node=None
+                expected=slug(shot.name)
+                if obj_cam.name()!=expected:
+                    obj_cam.setName(expected,unique_name=True)
+                    shot.obj_camera=obj_cam.path()
+                h.tag(obj_cam,project,role)
+                roles[role]=obj_cam
+            else:warnings.append(shot.name+': assigned OBJ camera missing; camera import cancelled.')
+        else:
+            if node is not None and node.type().name().split('::')[0]!='lopimportcam':
+                node.destroyUserData(h.ROLE);node.destroyUserData(h.OWNER);node=None
+            try:source=h.tagged(root,'terminal:camera_anim:'+shot.id)
+            except ValueError:
+                warnings.append(shot.name+': camera section output missing; use Update to repair its boundary.')
+                continue
+            if node is None:
+                node=h.tag(h.node_of(obj,('lopimportcam',),slug(shot.name)),project,role)
+                roles[role]=node
+            elif node.type().name().split('::')[0]!='lopimportcam':
+                warnings.append(node.path()+': managed camera type was changed; preserved unchanged.')
+                continue
+            if node.name()!=slug(shot.name):node.setName(slug(shot.name),unique_name=True)
+            # Local section OUT includes the camera, imported OBJ source and focus
+            # opinions, regardless of the active shot switch farther downstream.
+            for name,value in (('loppath',source.path()),('primpath',shot.camera)):
+                parm=node.parm(name)
+                if parm.rawValue()!=value:parm.set(value,follow_parm_reference=False)
         role='obj_animation:'+shot.id;animation=roles.get(role)
         if animation is None and shot.characters:
             animation=h.tag(obj.createNode('geo',node_name='Animation_'+slug(shot.name).removeprefix('Shot_'),
@@ -162,7 +183,8 @@ def show_shot(root,shot_id):
         role=node.userData(h.ROLE) or ''
         if role.startswith(('obj_mirror:','obj_scene:','obj_animation:')):
             visible=role.rsplit(':',1)[-1]==shot_id
-            if node.isDisplayFlagSet()!=visible:node.setDisplayFlag(visible)
+            current=node.isDisplayFlagSet() if hasattr(node,'isDisplayFlagSet') else False
+            if current!=visible and hasattr(node,'setDisplayFlag'):node.setDisplayFlag(visible)
 
 
 def organize(root):
@@ -176,7 +198,8 @@ def organize(root):
         root.setUserData('soulshot.obj_box',frame.name())
     frame.setComment('SoulShot Cameras & Animation')
     source=h.network(root).findNetworkBox(root.name()+'__box_camera_anim')
-    frame.setColor(source.color() if source is not None else hou.Color(color('camera_anim')))
+    src_col = source.color() if (source is not None and callable(source.color)) else (source.color if source is not None else None)
+    frame.setColor(src_col if src_col is not None else hou.Color(color('camera_anim')))
     origin=root.userData('soulshot.obj_origin')
     if origin is None:
         x=max((n.position()[0]+n.size()[0] for n in obj.children() if n not in nodes),default=-4)+4
@@ -204,6 +227,12 @@ def organize(root):
 def retire(root):
     """Remove managed view mirrors; retain all artist animation workspaces."""
     for node in owned(root):
-        if (node.userData(h.ROLE) or '').startswith('obj_mirror:'):node.destroy()
-        elif (node.userData(h.ROLE) or '').startswith(('obj_animation:','obj_scene:')):
+        role=node.userData(h.ROLE) or ''
+        if role.startswith('obj_mirror:'):
+            if node.type().name().split('::')[0]=='lopimportcam':
+                node.destroy()
+            else:
+                node.destroyUserData(h.ROLE)
+                node.destroyUserData(h.OWNER)
+        elif role.startswith(('obj_animation:','obj_scene:')):
             node.setComment('SoulShot project removed. Animation preserved for manual recovery.')
