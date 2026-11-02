@@ -13,7 +13,7 @@ def context(pane):
         curr = pwd
         while curr is not None and getattr(curr, 'path', lambda: '/')() != '/':
             if hasattr(curr, 'userData'):
-                role = curr.userData(hou.text('soulshot.role') if hasattr(hou, 'text') else 'soulshot.role') or ''
+                role = curr.userData('soulshot.role') or ''
                 if role.startswith('comp:'):
                     return 'comp'
             if hasattr(curr, 'type'):
@@ -64,13 +64,15 @@ def working_context():
         if value:
             return value
 
-    # Check comp network editors first! Comp is hosted in NetworkEditor, not SceneViewer.
-    for pane in panes:
-        if getattr(pane, 'type', lambda: None)() == net_type and context(pane) == 'comp':
-            return 'comp'
+    # Check active NetworkEditor first!
+    # If the artist is working in a NetworkEditor (Comp or OBJ), stay in that context!
+    editors = [p for p in panes if getattr(p, 'type', lambda: None)() == net_type]
+    for ed in editors:
+        ed_ctx = context(ed)
+        if ed_ctx in ('comp', 'obj'):
+            return ed_ctx
 
-    # A click in the SoulShot panel has no network PWD. The visible scene
-    # viewer tells us whether the artist is animating in OBJ or in Solaris.
+    # If the network editor is in stage, but there is an active OBJ scene viewer, use 'obj'
     for kind in (view_type, net_type):
         if kind is None:
             continue

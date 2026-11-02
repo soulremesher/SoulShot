@@ -1,4 +1,4 @@
-"""Subtle viewport HUD overlay for multishot information."""
+"""Subtle in-viewport HUD overlay for multishot information."""
 import hou
 from PySide6 import QtCore, QtGui, QtWidgets
 from . import houdini as h, status as workflow
@@ -15,7 +15,7 @@ def _status_color(status_text):
 
 
 class ViewportHUD(QtWidgets.QWidget):
-    """Subtle transparent overlay displaying active shot info in the 3D viewport."""
+    """Subtle transparent overlay displaying active shot info inside the 3D viewport."""
 
     def __init__(self, scene_viewer, parent_widget):
         super().__init__(parent_widget)
@@ -23,32 +23,22 @@ class ViewportHUD(QtWidgets.QWidget):
         self.setObjectName("SoulShotViewportHUD")
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setWindowFlags(
-            QtCore.Qt.WindowType.Tool
-            | QtCore.Qt.WindowType.FramelessWindowHint
-            | QtCore.Qt.WindowType.WindowDoesNotAcceptFocus
-            | QtCore.Qt.WindowType.NoDropShadowWindowHint
-            | QtCore.Qt.WindowType.WindowStaysOnTopHint
-        )
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        # Regular child widget inside the SceneViewer pane tab; never float as an OS top-level window.
         self.setFont(QtGui.QFont("Segoe UI", 9))
-        self._pill_rect = QtCore.QRectF()
         self._cached_width = 300
-        self._cached_height = 28
-        self.setFixedHeight(28)
+        self._cached_height = 26
+        self.setFixedHeight(26)
         self._data = None
 
-        # Track parent and top-level window moves/resizes to stay positioned and visible
+        # Track parent moves/resizes to stay positioned at bottom-center of the viewport
         parent_widget.installEventFilter(self)
-        top_win = parent_widget.window()
-        if top_win is not None and top_win is not parent_widget:
-            top_win.installEventFilter(self)
         try:
             parent_widget.destroyed.connect(self._on_parent_destroyed)
         except Exception:
             pass
 
-        # Lightweight keep-alive timer to ensure visibility across context switches (OBJ <-> LOPs)
+        # Watchdog timer to ensure visibility and position inside the viewport
         self._poll_timer = QtCore.QTimer(self)
         self._poll_timer.setInterval(300)
         self._poll_timer.timeout.connect(self._on_poll)
@@ -71,11 +61,6 @@ class ViewportHUD(QtWidgets.QWidget):
         parent = self.parentWidget()
         if parent is None:
             return
-        top = parent.window()
-        if top is not None and (not top.isVisible() or top.isMinimized() or (hasattr(top, 'isActiveWindow') and not top.isActiveWindow())):
-            if self.isVisible():
-                self.hide()
-            return
         if not parent.isVisible():
             if self.isVisible():
                 self.hide()
@@ -93,25 +78,9 @@ class ViewportHUD(QtWidgets.QWidget):
         if t in (QtCore.QEvent.Type.Move, QtCore.QEvent.Type.Resize):
             self._update_position()
         elif t == QtCore.QEvent.Type.Hide:
-            top = self.parentWidget().window() if self.parentWidget() else None
-            if top is not None and (not top.isVisible() or top.isMinimized() or (hasattr(top, 'isActiveWindow') and not top.isActiveWindow())):
-                self.hide()
+            self.hide()
         elif t == QtCore.QEvent.Type.Show:
             if self._data:
-                self._update_position()
-                self.show()
-                self.raise_()
-        elif t == QtCore.QEvent.Type.WindowStateChange:
-            if hasattr(watched, 'isMinimized') and watched.isMinimized():
-                self.hide()
-            elif self._data:
-                self._update_position()
-                self.show()
-                self.raise_()
-        elif t == QtCore.QEvent.Type.ActivationChange:
-            if hasattr(watched, 'isActiveWindow') and not watched.isActiveWindow():
-                self.hide()
-            elif self._data:
                 self._update_position()
                 self.show()
                 self.raise_()
@@ -124,22 +93,14 @@ class ViewportHUD(QtWidgets.QWidget):
         if not parent.isVisible():
             self.hide()
             return
-        top = parent.window()
-        if top is not None and (not top.isVisible() or top.isMinimized() or (hasattr(top, 'isActiveWindow') and not top.isActiveWindow())):
-            self.hide()
-            return
         pw = parent.width()
         ph = parent.height()
         if pw <= 0 or ph <= 0:
             return
-        # Bottom placement: floating centered, 32 pixels above the bottom margin
+        # Position centered at the bottom of the viewport (24px above bottom edge)
         local_x = max(10, (pw - self._cached_width) // 2)
-        local_y = max(10, ph - self._cached_height - 32)
-        try:
-            global_pt = parent.mapToGlobal(QtCore.QPoint(local_x, local_y))
-            self.setGeometry(global_pt.x(), global_pt.y(), self._cached_width, self._cached_height)
-        except Exception:
-            self.setGeometry(local_x, local_y, self._cached_width, self._cached_height)
+        local_y = max(10, ph - self._cached_height - 24)
+        self.setGeometry(local_x, local_y, self._cached_width, self._cached_height)
         self.raise_()
 
     def refresh(self):
@@ -182,17 +143,17 @@ class ViewportHUD(QtWidgets.QWidget):
 
             self._data = new_data
 
-            # Measure text width
+            # Measure text width cleanly with font metrics
             fm = self.fontMetrics()
             dot_space = 14
-            status_w = fm.horizontalAdvance(status_str) + 12
+            status_w = fm.horizontalAdvance(status_str) + 8
             shot_w = fm.horizontalAdvance(shot.name) + 6
             range_w = fm.horizontalAdvance(self._data['range']) + 6
             cam_w = fm.horizontalAdvance(self._data['cam']) + 6
             separators = 3 * 16
 
-            total_w = 20 + dot_space + status_w + shot_w + range_w + cam_w + separators + 20
-            self._cached_width = max(240, total_w)
+            total_w = 16 + dot_space + status_w + shot_w + range_w + cam_w + separators + 16
+            self._cached_width = max(220, total_w)
             self.setFixedWidth(self._cached_width)
             self._update_position()
             self.show()
@@ -206,65 +167,66 @@ class ViewportHUD(QtWidgets.QWidget):
         if not self._data:
             return
         painter = QtGui.QPainter(self)
-        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.TextAntialiasing, True)
 
-        rect = QtCore.QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        rect = QtCore.QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
         radius = rect.height() / 2.0
 
-        # Background pill
-        painter.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 32), 1))
-        painter.setBrush(QtGui.QColor(18, 20, 24, 215))
+        # Background rounded pill with subtle studio border
+        painter.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 28), 1.0))
+        painter.setBrush(QtGui.QColor(17, 19, 24, 220))
         painter.drawRoundedRect(rect, radius, radius)
 
         fm = self.fontMetrics()
-        y_text = rect.center().y() + fm.ascent() / 2.0 - 2
-        x = 16.0
+        y_text = rect.center().y() + fm.ascent() / 2.0 - 1
+        x = 14.0
 
         # Status dot
         st_color = self._data['status_color']
         painter.setPen(QtCore.Qt.PenStyle.NoPen)
         painter.setBrush(st_color)
-        painter.drawEllipse(QtCore.QPointF(x + 4, rect.center().y()), 4, 4)
-        x += 14
+        painter.drawEllipse(QtCore.QPointF(x + 3.5, rect.center().y()), 3.5, 3.5)
+        x += 13.0
 
         # Status text
         painter.setFont(self.font())
         painter.setPen(QtGui.QColor(200, 205, 215))
         st_text = self._data['status']
         painter.drawText(QtCore.QPointF(x, y_text), st_text)
-        x += fm.horizontalAdvance(st_text) + 10
+        x += fm.horizontalAdvance(st_text) + 8.0
 
-        # Separator
+        # Separator dot
         def draw_sep(cur_x):
             painter.setPen(QtGui.QColor(255, 255, 255, 45))
             painter.drawText(QtCore.QPointF(cur_x, y_text), "·")
-            return cur_x + 12
+            return cur_x + 12.0
 
         x = draw_sep(x)
 
-        # Shot name (bold)
+        # Shot name (bold white)
         bold_font = QtGui.QFont(self.font())
         bold_font.setBold(True)
         painter.setFont(bold_font)
         painter.setPen(QtGui.QColor(255, 255, 255))
         s_name = self._data['shot_name']
         painter.drawText(QtCore.QPointF(x, y_text), s_name)
-        x += fm.horizontalAdvance(s_name) + 10
+        x += fm.horizontalAdvance(s_name) + 8.0
 
         x = draw_sep(x)
 
         # Range & Duration
         painter.setFont(self.font())
-        painter.setPen(QtGui.QColor(185, 190, 200))
+        painter.setPen(QtGui.QColor(180, 185, 195))
         range_str = self._data['range']
         painter.drawText(QtCore.QPointF(x, y_text), range_str)
-        x += fm.horizontalAdvance(range_str) + 10
+        x += fm.horizontalAdvance(range_str) + 8.0
 
         x = draw_sep(x)
 
-        # Cam
+        # Camera
         cam_str = self._data['cam']
-        painter.setPen(QtGui.QColor(170, 180, 195))
+        painter.setPen(QtGui.QColor(160, 170, 185))
         painter.drawText(QtCore.QPointF(x, y_text), cam_str)
 
     def closeEvent(self, event):
