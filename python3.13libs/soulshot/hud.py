@@ -31,6 +31,17 @@ class ViewportHUD(QtWidgets.QWidget):
         self.setFixedHeight(26)
         self._data = None
 
+        # Pre-cached styling pens, brushes, and fonts for zero-allocation paintEvent
+        self._bold_font = QtGui.QFont(self.font())
+        self._bold_font.setBold(True)
+        self._pen_border = QtGui.QPen(QtGui.QColor(255, 255, 255, 28), 1.0)
+        self._brush_bg = QtGui.QBrush(QtGui.QColor(17, 19, 24, 220))
+        self._pen_status_text = QtGui.QPen(QtGui.QColor(200, 205, 215))
+        self._pen_sep = QtGui.QPen(QtGui.QColor(255, 255, 255, 45))
+        self._pen_shot_name = QtGui.QPen(QtGui.QColor(255, 255, 255))
+        self._pen_range = QtGui.QPen(QtGui.QColor(180, 185, 195))
+        self._pen_cam = QtGui.QPen(QtGui.QColor(160, 170, 185))
+
         # Track parent moves/resizes to stay positioned at bottom-center of the viewport
         parent_widget.installEventFilter(self)
         try:
@@ -69,7 +80,7 @@ class ViewportHUD(QtWidgets.QWidget):
             self._update_position()
             if not self.isVisible():
                 self.show()
-            self.raise_()
+                self.raise_()
         else:
             self.refresh()
 
@@ -91,7 +102,8 @@ class ViewportHUD(QtWidgets.QWidget):
         if parent is None:
             return
         if not parent.isVisible():
-            self.hide()
+            if self.isVisible():
+                self.hide()
             return
         pw = parent.width()
         ph = parent.height()
@@ -100,8 +112,9 @@ class ViewportHUD(QtWidgets.QWidget):
         # Position centered at the bottom of the viewport (24px above bottom edge)
         local_x = max(10, (pw - self._cached_width) // 2)
         local_y = max(10, ph - self._cached_height - 24)
-        self.setGeometry(local_x, local_y, self._cached_width, self._cached_height)
-        self.raise_()
+        g = self.geometry()
+        if g.x() != local_x or g.y() != local_y or g.width() != self._cached_width or g.height() != self._cached_height:
+            self.setGeometry(local_x, local_y, self._cached_width, self._cached_height)
 
     def refresh(self):
         try:
@@ -141,6 +154,10 @@ class ViewportHUD(QtWidgets.QWidget):
                 'cam': f"Cam: {cam_name}"
             }
 
+            if self._data == new_data and self.isVisible():
+                self._update_position()
+                return
+
             self._data = new_data
 
             # Measure text width cleanly with font metrics
@@ -174,8 +191,8 @@ class ViewportHUD(QtWidgets.QWidget):
         radius = rect.height() / 2.0
 
         # Background rounded pill with subtle studio border
-        painter.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 28), 1.0))
-        painter.setBrush(QtGui.QColor(17, 19, 24, 220))
+        painter.setPen(self._pen_border)
+        painter.setBrush(self._brush_bg)
         painter.drawRoundedRect(rect, radius, radius)
 
         fm = self.fontMetrics()
@@ -191,24 +208,22 @@ class ViewportHUD(QtWidgets.QWidget):
 
         # Status text
         painter.setFont(self.font())
-        painter.setPen(QtGui.QColor(200, 205, 215))
+        painter.setPen(self._pen_status_text)
         st_text = self._data['status']
         painter.drawText(QtCore.QPointF(x, y_text), st_text)
         x += fm.horizontalAdvance(st_text) + 8.0
 
         # Separator dot
         def draw_sep(cur_x):
-            painter.setPen(QtGui.QColor(255, 255, 255, 45))
+            painter.setPen(self._pen_sep)
             painter.drawText(QtCore.QPointF(cur_x, y_text), "·")
             return cur_x + 12.0
 
         x = draw_sep(x)
 
         # Shot name (bold white)
-        bold_font = QtGui.QFont(self.font())
-        bold_font.setBold(True)
-        painter.setFont(bold_font)
-        painter.setPen(QtGui.QColor(255, 255, 255))
+        painter.setFont(self._bold_font)
+        painter.setPen(self._pen_shot_name)
         s_name = self._data['shot_name']
         painter.drawText(QtCore.QPointF(x, y_text), s_name)
         x += fm.horizontalAdvance(s_name) + 8.0
@@ -217,7 +232,7 @@ class ViewportHUD(QtWidgets.QWidget):
 
         # Range & Duration
         painter.setFont(self.font())
-        painter.setPen(QtGui.QColor(180, 185, 195))
+        painter.setPen(self._pen_range)
         range_str = self._data['range']
         painter.drawText(QtCore.QPointF(x, y_text), range_str)
         x += fm.horizontalAdvance(range_str) + 8.0
@@ -226,7 +241,7 @@ class ViewportHUD(QtWidgets.QWidget):
 
         # Camera
         cam_str = self._data['cam']
-        painter.setPen(QtGui.QColor(160, 170, 185))
+        painter.setPen(self._pen_cam)
         painter.drawText(QtCore.QPointF(x, y_text), cam_str)
 
     def closeEvent(self, event):
@@ -285,7 +300,6 @@ def install():
             if existing is not None:
                 try:
                     if existing.parentWidget() is qt_win:
-                        existing.refresh()
                         continue
                     else:
                         existing.close()

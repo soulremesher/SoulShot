@@ -28,7 +28,7 @@ def is_camera_node(n):
     return False
 
 
-def find_obj_camera(root, shot):
+def find_obj_camera(root, shot, children=None):
     """Find or recognize an OBJ-level camera for a shot."""
     obj = getattr(hou, 'node', lambda p: None)('/obj')
     if obj is None:
@@ -57,19 +57,24 @@ def find_obj_camera(root, shot):
     except Exception:
         pass
 
+    if children is None:
+        children = obj.children() if hasattr(obj, 'children') else ()
+
     # 3. Check for an already tagged obj_mirror that is an actual OBJ cam (not lopimportcam)
     owner = h._read(root).id
-    for n in obj.children():
-        if getattr(n, 'userData', lambda k: None)(h.OWNER) == owner and n.userData(h.ROLE) == 'obj_mirror:' + shot.id:
+    mirror_role = 'obj_mirror:' + shot.id
+    for n in children:
+        if getattr(n, 'userData', lambda k: None)(h.OWNER) == owner and n.userData(h.ROLE) == mirror_role:
             if is_camera_node(n):
                 return n
 
     # 4. Search /obj for a cam node matching shot name
     expected_slug = slug(shot.name).lower()
-    for n in obj.children():
-        if is_camera_node(n):
-            cname = getattr(n, 'name', lambda: '')().lower()
-            if cname in (expected_slug, 'cam_' + expected_slug, expected_slug + '_cam'):
+    candidate_names = {expected_slug, 'cam_' + expected_slug, expected_slug + '_cam'}
+    for n in children:
+        cname = getattr(n, 'name', lambda: '')().lower()
+        if cname in candidate_names:
+            if is_camera_node(n):
                 return n
 
     return None
@@ -202,15 +207,18 @@ def sync(root):
             node.destroy()
         elif role.startswith(('obj_animation:', 'obj_scene:', 'obj_extras:')) and role.split(':')[-1] not in ids:
             node.setComment('SoulShot: shot removed. Work preserved for manual recovery.')
+    children = list(obj.children()) if hasattr(obj, 'children') else []
     warnings = []
     for shot in sorted(project.shots, key=shot_sort_key):
         role = 'obj_mirror:' + shot.id
         node = roles.get(role)
-        obj_cam = find_obj_camera(root, shot)
+        obj_cam = find_obj_camera(root, shot, children=children)
         if obj_cam is not None:
             if node is not None and node != obj_cam:
                 try:
                     node.destroy()
+                    if node in children:
+                        children.remove(node)
                 except Exception:
                     pass
                 node = None
@@ -225,16 +233,19 @@ def sync(root):
             h.tag(obj_cam, project, role)
             roles[role] = obj_cam
             # Ensure no other lopimportcam exists for this shot
-            for n in list(obj.children()):
+            for n in list(children):
                 if n != obj_cam:
-                    t = getattr(n, 'type', lambda: None)()
-                    tname = t.name().split('::')[0] if t else ''
                     n_role = getattr(n, 'userData', lambda k: None)(h.ROLE) or ''
-                    if tname == 'lopimportcam' and (n_role == role or getattr(n, 'name', lambda: '')() == expected):
-                        try:
-                            n.destroy()
-                        except Exception:
-                            pass
+                    if n_role == role or getattr(n, 'name', lambda: '')() == expected:
+                        t = getattr(n, 'type', lambda: None)()
+                        tname = t.name().split('::')[0] if t else ''
+                        if tname == 'lopimportcam':
+                            try:
+                                n.destroy()
+                                if n in children:
+                                    children.remove(n)
+                            except Exception:
+                                pass
         else:
             if node is not None and node.type().name().split('::')[0] != 'lopimportcam':
                 node.destroyUserData(h.ROLE)
@@ -337,10 +348,12 @@ def organize(root):
         return
     project = h._read(root)
 
+    children = list(obj.children()) if hasattr(obj, 'children') else []
+
     # 1. Recognize OBJ level cameras, remove redundant lopimportcam nodes, and place the OBJ camera in the network box
     project_changed = False
     for shot in project.shots:
-        obj_cam = find_obj_camera(root, shot)
+        obj_cam = find_obj_camera(root, shot, children=children)
         if obj_cam is not None:
             h.tag(obj_cam, project, 'obj_mirror:' + shot.id)
             expected_name = slug(shot.name)
@@ -354,16 +367,19 @@ def organize(root):
                 project_changed = True
 
             # Remove redundant lopimportcam for this shot
-            for n in list(obj.children()):
+            for n in list(children):
                 if n != obj_cam:
-                    t = getattr(n, 'type', lambda: None)()
-                    tname = t.name().split('::')[0] if t else ''
                     role = getattr(n, 'userData', lambda k: None)(h.ROLE) or ''
-                    if tname == 'lopimportcam' and (role == 'obj_mirror:' + shot.id or getattr(n, 'name', lambda: '')() == expected_name):
-                        try:
-                            n.destroy()
-                        except Exception:
-                            pass
+                    if role == 'obj_mirror:' + shot.id or getattr(n, 'name', lambda: '')() == expected_name:
+                        t = getattr(n, 'type', lambda: None)()
+                        tname = t.name().split('::')[0] if t else ''
+                        if tname == 'lopimportcam':
+                            try:
+                                n.destroy()
+                                if n in children:
+                                    children.remove(n)
+                            except Exception:
+                                pass
 
     if project_changed:
         try:
