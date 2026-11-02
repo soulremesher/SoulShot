@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pythonPanelDocument>
+  <interface name="soul_shot" label="Soul Shot" icon="LOP_switch">
+    <script><![CDATA[
+from soulshot.ui import create_panel
+_panel = None
+def onCreateInterface():
+    global _panel
+    _panel = create_panel()
+    return _panel
+def onDestroyInterface():
+    global _panel
+    if _panel is not None:
+        from soulshot.houdini import unsubscribe
+        unsubscribe(_panel)
+        _panel = None
+]]></script>
+    <includeInPaneTabMenu menu_position="200" create_separator="false"/>
+  </interface>
+</pythonPanelDocument>

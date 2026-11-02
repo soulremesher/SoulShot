@@ -1,0 +1,13 @@
+{
+  "fixture": "8 shots; identical mocked HOM fixtures in separate processes",
+  "baseline": "0.20.1-alpha",
+  "updated": "0.20.2-alpha",
+  "metrics": [
+    {"operation": "20 unchanged output synchronizations", "counter": "managed-node traversals", "before": 100, "after": 20},
+    {"operation": "20 unchanged output synchronizations", "counter": "editable project clones", "before": 80, "after": 20},
+    {"operation": "20 exact-name optional COP control lookups", "counter": "full parameter inventories", "before": 20, "after": 0},
+    {"operation": "20 duration changes in an open shot editor", "counter": "editable project clones", "before": 20, "after": 0},
+    {"operation": "100 paint-time palette reads", "counter": "section theme resource queries", "before": 100, "after": 0}
+  ],
+  "limits": "Work counts, not native Houdini, USD, Karma, PDG or GPU timing. Python 3.14 / PySide6 6.12 on Windows."
+}

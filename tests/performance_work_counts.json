@@ -1,0 +1,32 @@
+{
+  "environment": "standalone Python / HOM doubles; not native Houdini",
+  "fixture_shots": 8,
+  "baseline": "0.19.3-alpha",
+  "patched": "0.19.4-alpha",
+  "before": {
+    "selection_events_20": {
+      "shot_updates": 20,
+      "activation_requests": 20
+    },
+    "quality_edits_20": {
+      "native_snapshots": 340,
+      "activation_requests": 20
+    },
+    "unchanged_render_sync_20": {
+      "karma_parameter_writes": 100
+    }
+  },
+  "after": {
+    "selection_events_20": {
+      "shot_updates": 0,
+      "activation_requests": 0
+    },
+    "quality_edits_20": {
+      "native_snapshots": 40,
+      "activation_requests": 0
+    },
+    "unchanged_render_sync_20": {
+      "karma_parameter_writes": 0
+    }
+  }
+}
