@@ -642,6 +642,15 @@ class Features0205Tests(FlatGraphTests):
         # Not green (green should not dominate over red)
         self.assertLess(preview_rgb[1] - preview_rgb[0], 0.05)
 
+    def test_linked_assets_tab_is_removed(self):
+        panel = ui.Panel()
+        tab_texts = [panel.tabs.tabText(i) for i in range(panel.tabs.count())]
+        self.assertNotIn('Linked Assets', tab_texts)
+        self.assertEqual(tab_texts, ['Scene', 'Shots', 'Batch', 'Characters'])
+        self.assertFalse(hasattr(panel, 'linked_assets_page'))
+        panel.close()
+
+
 
 def load_tests(loader, tests, pattern):
     names = [m for m in dir(Features0205Tests) if m.startswith('test_') and not hasattr(FlatGraphTests, m)]

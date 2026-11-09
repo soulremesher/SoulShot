@@ -1110,11 +1110,9 @@ class Panel(QtWidgets.QWidget):
         hint.setProperty('soulshotText','secondary')
         bl.addWidget(hint)
         bl.addStretch(1)
-        from .asset_ui import CharactersPage,LinkedAssetsPage
+        from .asset_ui import CharactersPage
         self.characters_page=CharactersPage(self)
-        self.linked_assets_page=LinkedAssetsPage(self)
         self.tabs.addTab(self.characters_page,'Characters')
-        self.tabs.addTab(self.linked_assets_page,'Linked Assets')
         self.tabs.currentChanged.connect(self.asset_tab_changed)
         self.message = QtWidgets.QLabel('Initialize Soul Shot to add shots to this HIP.')
         self.message.setWordWrap(True)
@@ -1148,8 +1146,7 @@ class Panel(QtWidgets.QWidget):
             sync_project(root)
 
     def asset_tab_changed(self,index):
-        if self.tabs.widget(index) is self.linked_assets_page:self.linked_assets_page.ensure_scanned()
-        elif self.tabs.widget(index) is self.characters_page:self.characters_page.refresh()
+        if self.tabs.widget(index) is self.characters_page:self.characters_page.refresh()
 
     def root(self):
         root = h.scene_root()
@@ -1179,10 +1176,6 @@ class Panel(QtWidgets.QWidget):
         try:
             selected = {i.data(0,QtCore.Qt.ItemDataRole.UserRole) for i in self.table.selectedItems()}
             roots = h.projects()
-            token=tuple(root.sessionId() for root in roots)
-            if token!=getattr(self,'_asset_scene_token',None):
-                self._asset_scene_token=token;self.linked_assets_page.invalidate()
-                if self.tabs.currentWidget() is self.linked_assets_page:QtCore.QTimer.singleShot(0,self.linked_assets_page.scan)
             ready = len(roots) == 1
             root=roots[0] if ready else None
             damaged = False
@@ -1331,7 +1324,6 @@ class Panel(QtWidgets.QWidget):
         if answer != QtWidgets.QMessageBox.StandardButton.Yes:
             return
         h.reset_project_data()
-        self.linked_assets_page.invalidate()
         self.refresh()
         self.message.setText('Soul Shot project data deleted. All nodes were kept. Ready to initialize again.')
 
@@ -1665,7 +1657,6 @@ class Panel(QtWidgets.QWidget):
 
     def closeEvent(self,event):
         self.preview_timer.stop()
-        self.linked_assets_page.invalidate()
         h.unsubscribe(self)
         super().closeEvent(event)
 
