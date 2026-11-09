@@ -650,6 +650,38 @@ class Features0205Tests(FlatGraphTests):
         self.assertFalse(hasattr(panel, 'linked_assets_page'))
         panel.close()
 
+    def test_empty_scene_hud_and_mouse_zero_overhead(self):
+        hud.uninstall()
+        with patch.object(h, 'scene_root', return_value=None):
+            hud.install()
+            self.assertEqual(len(hud._overlays), 0)
+            self.assertIsNone(hud._keepalive_timer)
+            
+            # Test that _on_poll does not query scene_root when _data is None
+            mock_parent = QtWidgets.QWidget()
+            mock_viewer = Mock()
+            widget = hud.ViewportHUD(mock_viewer, mock_parent)
+            widget._data = None
+            with patch.object(h, 'scene_root') as mock_root_poll:
+                widget._on_poll()
+                mock_root_poll.assert_not_called()
+            widget.close()
+            
+            # Test that mouse clicks in shortcuts eventFilter do not call remember_context
+            shortcut_filter = shortcuts.NetworkShortcut(self.app)
+            mouse_event = QtGui.QMouseEvent(
+                QtCore.QEvent.Type.MouseButtonPress,
+                QtCore.QPointF(10, 10),
+                QtCore.Qt.MouseButton.LeftButton,
+                QtCore.Qt.MouseButton.LeftButton,
+                QtCore.Qt.KeyboardModifier.NoModifier
+            )
+            with patch('soulshot.viewers.remember_context') as mock_rem:
+                shortcut_filter.eventFilter(mock_parent, mouse_event)
+                mock_rem.assert_not_called()
+        mock_parent.deleteLater()
+
+
 
 
 def load_tests(loader, tests, pattern):

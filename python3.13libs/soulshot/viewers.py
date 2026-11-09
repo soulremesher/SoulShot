@@ -9,7 +9,35 @@ def context(pane):
         pwd = getattr(pane, 'pwd', lambda: None)()
         if pwd is None:
             return None
-        # Check comp first (comp networks or COP subnets under /stage or /out)
+        path = pwd.path() if hasattr(pwd, 'path') else ''
+        if path == '/obj' or path.startswith('/obj/'):
+            category = getattr(pwd, 'childTypeCategory', lambda: None)()
+            cat_name = category.name() if hasattr(category, 'name') else ''
+            if cat_name == 'Lop':
+                return 'stage'
+            return 'obj'
+        if path == '/stage' or path.startswith('/stage/'):
+            # Check comp first (comp networks or COP subnets under /stage)
+            curr = pwd
+            while curr is not None and getattr(curr, 'path', lambda: '/')() != '/':
+                if hasattr(curr, 'userData'):
+                    role = curr.userData('soulshot.role') or ''
+                    if role.startswith('comp:'):
+                        return 'comp'
+                if hasattr(curr, 'type'):
+                    t = curr.type()
+                    tname = t.name() if hasattr(t, 'name') else str(t)
+                    if tname in ('copnet', 'cop2net', 'img'):
+                        return 'comp'
+                curr = curr.parent() if hasattr(curr, 'parent') else None
+            return 'stage'
+        category = getattr(pwd, 'childTypeCategory', lambda: None)()
+        cat_name = category.name() if hasattr(category, 'name') else ''
+        if cat_name in ('Cop2', 'CopNet', 'Cop'):
+            return 'comp'
+        if cat_name == 'Lop':
+            return 'stage'
+        # Check comp first (comp networks or COP subnets under other contexts)
         curr = pwd
         while curr is not None and getattr(curr, 'path', lambda: '/')() != '/':
             if hasattr(curr, 'userData'):
@@ -22,17 +50,6 @@ def context(pane):
                 if tname in ('copnet', 'cop2net', 'img'):
                     return 'comp'
             curr = curr.parent() if hasattr(curr, 'parent') else None
-        category = getattr(pwd, 'childTypeCategory', lambda: None)()
-        cat_name = category.name() if hasattr(category, 'name') else ''
-        if cat_name in ('Cop2', 'CopNet', 'Cop'):
-            return 'comp'
-        if cat_name == 'Lop':
-            return 'stage'
-        path = pwd.path() if hasattr(pwd, 'path') else ''
-        if path == '/obj' or path.startswith('/obj/'):
-            return 'obj'
-        if path == '/stage' or path.startswith('/stage/'):
-            return 'stage'
     except Exception:
         return None
     return None

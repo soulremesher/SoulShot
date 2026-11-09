@@ -51,7 +51,7 @@ class ViewportHUD(QtWidgets.QWidget):
 
         # Watchdog timer to ensure visibility and position inside the viewport
         self._poll_timer = QtCore.QTimer(self)
-        self._poll_timer.setInterval(300)
+        self._poll_timer.setInterval(1500)
         self._poll_timer.timeout.connect(self._on_poll)
         self._poll_timer.start()
 
@@ -82,7 +82,8 @@ class ViewportHUD(QtWidgets.QWidget):
                 self.show()
                 self.raise_()
         else:
-            self.refresh()
+            if self.isVisible():
+                self.hide()
 
     def eventFilter(self, watched, event):
         t = event.type()
@@ -120,16 +121,19 @@ class ViewportHUD(QtWidgets.QWidget):
         try:
             root = h.scene_root()
             if root is None:
+                self._data = None
                 self.hide()
                 return
             if h.scene_loading():
                 return
             project = h._read(root)
             if not project.shots or not project.active:
+                self._data = None
                 self.hide()
                 return
             shot = project.shot(project.active)
             if shot is None:
+                self._data = None
                 self.hide()
                 return
 
@@ -256,6 +260,12 @@ class ViewportHUD(QtWidgets.QWidget):
 
 def refresh_all():
     """Immediately refresh and maintain all active HUD overlays."""
+    try:
+        if h.scene_root() is None:
+            uninstall()
+            return
+    except Exception:
+        return
     install()
     for hud in list(_overlays.values()):
         try:
@@ -267,10 +277,15 @@ def refresh_all():
 def start_keepalive():
     """Maintain an active HUD watchdog across Houdini pane/context transitions."""
     global _keepalive_timer
+    try:
+        if h.scene_root() is None:
+            return
+    except Exception:
+        return
     if _keepalive_timer is None and hasattr(QtCore, 'QTimer'):
         try:
             _keepalive_timer = QtCore.QTimer()
-            _keepalive_timer.setInterval(400)
+            _keepalive_timer.setInterval(2000)
             _keepalive_timer.timeout.connect(install)
             _keepalive_timer.start()
         except Exception:
@@ -278,8 +293,14 @@ def start_keepalive():
 
 
 def install():
-    """Install HUD overlay on active SceneViewer pane tabs."""
+    """Install HUD overlay on active SceneViewer pane tabs when a project exists."""
     if not hasattr(hou, 'isUIAvailable') or not hou.isUIAvailable():
+        return
+    try:
+        if h.scene_root() is None:
+            uninstall()
+            return
+    except Exception:
         return
     start_keepalive()
     try:

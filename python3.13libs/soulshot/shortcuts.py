@@ -211,8 +211,10 @@ class NetworkShortcut(QtCore.QObject):
     def eventFilter(self, receiver, event):
         if event.type() == QtCore.QEvent.Type.MouseButtonPress:
             try:
-                from .viewers import remember_context
-                remember_context(hou.ui.paneTabUnderCursor())
+                from . import houdini as h
+                if h.scene_root() is not None:
+                    from .viewers import remember_context
+                    remember_context(hou.ui.paneTabUnderCursor())
             except Exception:
                 pass  # Never interfere with clicks or require initialization.
             return False
