@@ -11,6 +11,22 @@ _SET_VAR_RE = re.compile(r'^\s*(?:set\s+-[gs]\s+)?([A-Za-z_]\w*)\s*=', re.M)
 _VALID_VAR_RE = re.compile(r'^[A-Za-z_]\w*$')
 _DRIVE_ONLY_RE = re.compile(r'^[A-Za-z]:$')
 
+
+def _strip_root(normalized, root, windows):
+    n_clean = normalized.rstrip('/')
+    r_clean = root.rstrip('/')
+    if not r_clean:
+        return None
+    compare = str.casefold if windows else lambda value: value
+    n_parts = n_clean.split('/')
+    r_parts = r_clean.split('/')
+    if len(n_parts) < len(r_parts):
+        return None
+    if [compare(p) for p in n_parts[:len(r_parts)]] != [compare(p) for p in r_parts]:
+        return None
+    return '/'.join(n_parts[len(r_parts):])
+
+
 def preserve_alias(selected, original):
     selected = selected.replace('\\','/')
     match = _VAR_PREFIX_RE.match(original)
@@ -22,15 +38,18 @@ def preserve_alias(selected, original):
     module = ntpath if windows else posixpath
     normalized = module.normpath(selected).replace('\\','/')
     root = module.normpath(expanded).replace('\\','/').rstrip('/')
-    compare = str.casefold if windows else lambda value:value
-    if compare(normalized.rstrip('/')) == compare(root): return alias
-    if not compare(normalized).startswith(compare(root)+'/'): return selected
-    suffix=normalized[len(root)+1:]
-    return alias+'/'+suffix
+    suffix = _strip_root(normalized, root, windows)
+    if suffix is None: return selected
+    return alias + '/' + suffix if suffix else alias
 
 
 _BUILTINS = frozenset(('HIP','JOB','HOME','USERPROFILE','HFS','HH','HSITE',
     'TEMP','TMP','TMPDIR','HOUDINI_TEMP_DIR','HIPFILE','POSE'))
+_OS_ENV_DENYLIST = frozenset(('ONEDRIVE','ONEDRIVECOMMERCIAL','ONEDRIVECONSUMER',
+    'APPDATA','LOCALAPPDATA','PUBLIC','PROGRAMDATA','PROGRAMFILES','PROGRAMFILES(X86)',
+    'COMMONPROGRAMFILES','COMMONPROGRAMFILES(X86)','WINDIR','SYSTEMROOT','HOMEPATH',
+    'COMSPEC','SOULSHOT_ROOT','SOULSHOT','SOULASSETLIB'))
+
 
 def variable_roots():
     """Directory aliases available at Save time, including HIP/global variables."""
@@ -51,7 +70,7 @@ def variable_roots():
                 names.update(_SET_VAR_RE.findall(listing))
     roots=[]
     for name in names:
-        if not _VALID_VAR_RE.match(name):continue
+        if not _VALID_VAR_RE.match(name) or name.upper() in _OS_ENV_DENYLIST:continue
         try:value=hou.expandString('$'+name)
         except Exception:value=os.environ.get(name,'')
         if not isinstance(value,str) or not value or any(c in value for c in '$`;\r\n'):continue
@@ -74,8 +93,7 @@ def automatic_alias(path,roots=None):
     for name,root,windows in variable_roots() if roots is None else roots:
         module=ntpath if windows else posixpath
         normalized=module.normpath(selected).replace('\\','/')
-        compare=str.casefold if windows else lambda value:value
-        if compare(normalized.rstrip('/'))==compare(root):return '$'+name
-        if compare(normalized).startswith(compare(root)+'/'):
-            return '$'+name+'/'+normalized[len(root)+1:]
+        suffix=_strip_root(normalized,root,windows)
+        if suffix is None:continue
+        return '$'+name+'/'+suffix if suffix else '$'+name
     return path

@@ -32,6 +32,26 @@ def replace_node(root,node,kind):
     return new
 
 
+def _is_value_parm(p):
+    try:
+        tpl_type=p.parmTemplate().type()
+        non_value=(getattr(hou.parmTemplateType,'FolderSet',object()),
+                   getattr(hou.parmTemplateType,'Folder',object()),
+                   getattr(hou.parmTemplateType,'Button',object()),
+                   getattr(hou.parmTemplateType,'Label',object()),
+                   getattr(hou.parmTemplateType,'Separator',object()),
+                   getattr(hou.parmTemplateType,'Data',object()))
+        if tpl_type in non_value:return False
+    except Exception:pass
+    return not getattr(p,'isLocked',lambda:False)()
+
+
+def _is_string_parm(p):
+    try:
+        return p.parmTemplate().type() in (getattr(hou.parmTemplateType,'String','string'),'string')
+    except Exception:return False
+
+
 @contextmanager
 def transaction(root,global_parameters=False):
     """Restore graph and touched configuration if a migration/cook fails."""
@@ -45,14 +65,23 @@ def transaction(root,global_parameters=False):
         # Only helpers are edited in-place; originals being replaced retain values.
         if (n.userData(h.ROLE) or '').startswith(('beauty_','render:','comp_input:')):
             for p in (n.parms() if hasattr(n,'parms') else n.params.values()):
-                try:parms.append((p,p.keyframes(),p.eval()))
+                if not _is_value_parm(p):continue
+                try:
+                    keys=p.keyframes() if hasattr(p,'keyframes') else ()
+                    if keys:
+                        parms.append((p,keys,None,False))
+                    elif _is_string_parm(p):
+                        val=p.unexpandedString() if hasattr(p,'unexpandedString') else p.eval()
+                        parms.append((p,(),val,True))
+                    else:
+                        parms.append((p,(),p.eval(),False))
                 except Exception:pass
         if global_parameters and (n.userData(h.ROLE) or '').startswith(('render_native:','crypto:')):
-            names=global_names if (n.userData(h.ROLE) or '').startswith('render_native:') else ('doprimcrypto','domtlcrypto')
+            names=(global_names if (n.userData(h.ROLE) or '').startswith('render_native:') else ('doprimcrypto','domtlcrypto'))
             for name in names:
                 p=n.parm(name)
-                if p is None:continue
-                try:parms.append((p,p.keyframes() if hasattr(p,'keyframes') else (),p.evalAsInt()))
+                if p is None or not _is_value_parm(p):continue
+                try:parms.append((p,p.keyframes() if hasattr(p,'keyframes') else (),p.evalAsInt(),False))
                 except Exception:pass
         records[n]=(n.name(),n.position(),n.inputs(),data,
                     n.isBypassed() if hasattr(n,'isBypassed') else None,parms)
@@ -61,7 +90,9 @@ def transaction(root,global_parameters=False):
         for n,(_,_,wires,_,_,_) in records.items():
             for i in range(max(len(n.inputs()),len(wires))):n.setInput(i,wires[i] if i<len(wires) else None)
         for n in reversed(h.network(root).children()):
-            if n not in records:n.destroy()
+            if n not in records:
+                try:n.destroy()
+                except hou.ObjectWasDeleted:pass
         for n,(name,pos,_,data,state,parms) in records.items():
             n.setName(name,unique_name=True);n.setPosition(pos)
             if n in comments:n.setComment(comments[n])
@@ -70,19 +101,28 @@ def transaction(root,global_parameters=False):
                 if key not in data:n.destroyUserData(key)
             for key,value in data.items():n.setUserData(key,value)
             if state is not None:n.bypass(state)
-            for parm,keys,value in parms:
-                parm.deleteAllKeyframes()
-                if keys:parm.setKeyframes(keys)
-                else:parm.set(value,follow_parm_reference=False)
+            for parm,keys,value,is_str in parms:
+                if keys:
+                    if tuple(parm.keyframes())!=tuple(keys):
+                        parm.deleteAllKeyframes();parm.setKeyframes(keys)
+                else:
+                    cur=parm.unexpandedString() if (is_str and hasattr(parm,'unexpandedString')) else parm.eval()
+                    cur_keys=parm.keyframes() if hasattr(parm,'keyframes') else ()
+                    if cur_keys or cur!=value:
+                        if cur_keys:parm.deleteAllKeyframes()
+                        parm.set(value,follow_parm_reference=False)
         h._node_cache.clear()
         raise
 
 
 def compatible(native,shot):
+    prim=native.parm('primpath')
+    prods=native.parm('renderproductsparentprimpath')
+    rvars=native.parm('rendervarsparentprimpath')
     return (native.type().name().split('::')[0]=='karmarendersettings' and
-            rp.raw(native.parm('primpath'))==rp.settings_path(shot) and
-            native.parm('renderproductsparentprimpath').evalAsString()=='/Render/Products' and
-            native.parm('rendervarsparentprimpath').evalAsString()=='/Render/Vars')
+            prim is not None and rp.raw(prim)==rp.settings_path(shot) and
+            prods is not None and prods.evalAsString()=='/Render/Products' and
+            rvars is not None and rvars.evalAsString()=='/Render/Vars')
 
 
 def migrate_shot(root,shot,warnings):
@@ -111,20 +151,23 @@ def migrate_shot(root,shot,warnings):
     crypto=graph.optional(root,'crypto:'+shot.id)
     if crypto is not None:
         expected=rp.product_path(shot)
-        correct=(crypto.parm('rendersettings').evalAsString()==rp.settings_path(shot) and
-                 crypto.parm('renderproductpath').evalAsString()==expected and
-                 crypto.parm('renderproductmode').evalAsInt()==1)
+        rs_parm=crypto.parm('rendersettings')
+        rp_parm=crypto.parm('renderproductpath')
+        rpm_parm=crypto.parm('renderproductmode')
+        rpm_ok=(rpm_parm is not None and (rpm_parm.evalAsString().casefold() in ('create','new','createproduct','1') or rpm_parm.evalAsInt()==1))
+        correct=(rs_parm is not None and rs_parm.evalAsString()==rp.settings_path(shot) and
+                 rp_parm is not None and rp_parm.evalAsString()==expected and rpm_ok)
         if not correct:
-            path=crypto.parm('renderproductpath').evalAsString()
+            path=rp_parm.evalAsString() if rp_parm is not None else ''
             tracked=json.loads(crypto.userData(rp.FIELDS) or '{}')
             if path not in ('',expected,'/Render/Products/'+rp.name(shot),'/Render/Products/'+rp.name(shot)+'_Crypto',tracked.get('renderproductpath')) and 'SoulShot' not in path:
                 warnings.append(shot.name+': customized Cryptomatte product retained: '+path);return False
-            picture=crypto.parm('cryptopicture');old_picture=rp.raw(picture)
-            custom=(not picture.isAtDefault() and old_picture not in ('',rp.CRYPTO_EXPRESSION,crypto.userData('soulshot.crypto_expression')))
-            keys=picture.keyframes() if custom else ()
+            picture=crypto.parm('cryptopicture');old_picture=rp.raw(picture) if picture is not None else ''
+            custom=(picture is not None and not getattr(picture,'isAtDefault',lambda:False)() and old_picture not in ('',rp.CRYPTO_EXPRESSION,crypto.userData('soulshot.crypto_expression')))
+            keys=picture.keyframes() if custom and hasattr(picture,'keyframes') else ()
             crypto=replace_node(root,crypto,'karmacryptomatte')
             rp.crypto(root,shot,crypto,fresh=True)
-            if custom:
+            if custom and crypto.parm('cryptopicture') is not None:
                 if keys:crypto.parm('cryptopicture').setKeyframes(keys)
                 else:crypto.parm('cryptopicture').set(old_picture,follow_parm_reference=False)
             pipeline.set_bypass(crypto,not shot.cryptomatte)
@@ -146,13 +189,17 @@ def validate_stage(root,shot):
     output=h.tagged(root,'settings:'+shot.id)
     project=h.load(root);previous=hou.contextOption(project.option)
     mode=hou.updateModeSetting()
+    prev_busy=h._busy;h._busy=True
     try:
         hou.setUpdateMode(hou.updateMode.AutoUpdate)
         hou.setContextOption(project.option,shot.id)
         output.cook(force=True)
         stage=output.stage(use_last_cook_context_options=False)
     finally:
-        hou.setContextOption(project.option,previous)
+        h._busy=prev_busy
+        if previous is None:
+            if project.option in hou.contextOptionNames():hou.removeContextOption(project.option)
+        else:hou.setContextOption(project.option,previous)
         hou.setUpdateMode(mode)
     if stage is None or output.errors():raise ValueError(shot.name+': composed stage failed: '+str(output.errors()))
     settings=UsdRender.Settings.Get(stage,rp.settings_path(shot))
@@ -167,15 +214,17 @@ def validate_stage(root,shot):
 
 @h.construction
 def update(root):
-    from . import batch,animation
+    from . import batch,animation,sections
     from .settings_houdini import adopt
-    project=adopt(root);project.validate()
-    if project.pipeline_version>CURRENT:raise ValueError('This HIP uses a newer SoulShot pipeline. Update the addon first.')
+    initial=h._read(root)
+    if initial.pipeline_version>CURRENT:raise ValueError('This HIP uses a newer SoulShot pipeline. Update the addon first.')
     batch.assert_idle(h.tagged(root,'topnet'))
     if not h.is_flat(root):raise ValueError('Legacy subnet architecture cannot be migrated safely in place; project left unchanged.')
     warnings=[]
     with hou.undos.group('Update SoulShot pipeline'),transaction(root,global_parameters=True):
+        project=adopt(root);project.validate()
         # Repair from saved wire records; ambiguous artist graphs remain reported.
+        sections.upgrade(root)
         graph.repair(root)
         h._node_cache.clear()
         from . import aovs
@@ -194,7 +243,8 @@ def update(root):
                 h.set_menu(h.parameter(node,('sublayertype',)),('Sublayer Files and Inputs',))
         h.organize(root)
         warnings.extend((root.userData('soulshot.warnings') or '').splitlines())
-        warnings.extend((root.userData('soulshot.obj_warnings') or '').splitlines())
+        obj_warns=[w for w in (root.userData('soulshot.obj_warnings') or '').splitlines() if 'preserved' not in w]
+        warnings.extend(obj_warns)
         if not warnings:
             project=h.load(root);project.pipeline_version=CURRENT;h.save(root,project)
         root.setUserData('soulshot.update_report','\n'.join(dict.fromkeys(warnings)))

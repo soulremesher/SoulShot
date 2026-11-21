@@ -3,17 +3,27 @@
   <interface name="soul_shot" label="Soul Shot" icon="LOP_switch">
     <script><![CDATA[
 from soulshot.ui import create_panel
-_panel = None
+_panels = {}
+def _tab_key(kwargs_dict):
+    tab = kwargs_dict.get('paneTab')
+    if tab is not None and hasattr(tab, 'name'):
+        try:
+            return tab.name()
+        except Exception:
+            pass
+    return '__default__'
 def onCreateInterface():
-    global _panel
-    _panel = create_panel()
-    return _panel
+    panel = create_panel()
+    _panels[_tab_key(globals().get('kwargs', {}))] = panel
+    return panel
 def onDestroyInterface():
-    global _panel
-    if _panel is not None:
-        from soulshot.houdini import unsubscribe
-        unsubscribe(_panel)
-        _panel = None
+    panel = _panels.pop(_tab_key(globals().get('kwargs', {})), None)
+    if panel is not None:
+        if hasattr(panel, 'shutdown'):
+            panel.shutdown()
+        else:
+            from soulshot.houdini import unsubscribe
+            unsubscribe(panel)
 ]]></script>
     <includeInPaneTabMenu menu_position="200" create_separator="false"/>
   </interface>

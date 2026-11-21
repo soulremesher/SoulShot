@@ -5,6 +5,8 @@ from . import ui_style
 
 
 def sector_at(x, y, count, inner=42, outer=150):
+    if count <= 0:
+        return -1
     radius = math.hypot(x,y)
     if radius < inner or radius > outer:
         return -1
@@ -99,23 +101,35 @@ class NavigationPie(QtWidgets.QDialog):
         size=math.ceil((self.outer+self.margin)*2)
         self.setFixedSize(size,size);self.center=QtCore.QPointF(size/2,size/2)
         self.setMouseTracking(True)
-        self.setWindowTitle('Shot navigation')
-        self.setAccessibleName('Shot navigation: use mouse, arrow keys, or numbers 1 to '+str(len(labels)))
+        self.setWindowTitle(self.title or 'Shot navigation')
+        self.setAccessibleName((self.title or 'Shot navigation')+': use mouse, arrow keys, or numbers 1 to '+str(len(labels)))
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
         self._content_font=ui_style.scaled_font(self.font(),.9)
         self._content_font.setUnderline(False);self._content_font.setStrikeOut(False)
         self._motion=[0.]*len(labels)
         self._paths=[];self._edges=[];self._directions=[]
-        step=360/len(labels);gap=1.2
-        for i in range(len(labels)):
-            angle=i*step-90;start=angle-step/2+gap;end=angle+step/2-gap
-            self._paths.append(rounded_sector(self.center,self.inner,self.outer,start,end,3*self.scale))
+        if len(labels)==1:
+            ring=QtGui.QPainterPath()
+            ring.addEllipse(self.center,self.outer,self.outer)
+            hole=QtGui.QPainterPath()
+            hole.addEllipse(self.center,self.inner,self.inner)
+            self._paths.append(ring.subtracted(hole))
             edge=QtGui.QPainterPath()
-            rect=QtCore.QRectF(self.center.x()-self.outer+1,self.center.y()-self.outer+1,
-                               2*(self.outer-1),2*(self.outer-1))
-            edge.arcMoveTo(rect,-start-1);edge.arcTo(rect,-start-1,-(end-start-2))
+            edge.addEllipse(QtCore.QRectF(self.center.x()-self.outer+1,self.center.y()-self.outer+1,
+                                          2*(self.outer-1),2*(self.outer-1)))
             self._edges.append(edge)
-            self._directions.append(QtCore.QPointF(math.cos(math.radians(angle)),math.sin(math.radians(angle))))
+            self._directions.append(QtCore.QPointF(0.0,-1.0))
+        elif len(labels)>1:
+            step=360/len(labels);gap=1.2
+            for i in range(len(labels)):
+                angle=i*step-90;start=angle-step/2+gap;end=angle+step/2-gap
+                self._paths.append(rounded_sector(self.center,self.inner,self.outer,start,end,3*self.scale))
+                edge=QtGui.QPainterPath()
+                rect=QtCore.QRectF(self.center.x()-self.outer+1,self.center.y()-self.outer+1,
+                                   2*(self.outer-1),2*(self.outer-1))
+                edge.arcMoveTo(rect,-start-1);edge.arcTo(rect,-start-1,-(end-start-2))
+                self._edges.append(edge)
+                self._directions.append(QtCore.QPointF(math.cos(math.radians(angle)),math.sin(math.radians(angle))))
         self.animation=QtCore.QVariantAnimation(self)
         self.animation.setDuration(110);self.animation.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
         self.animation.setStartValue(0.);self.animation.setEndValue(1.)
@@ -124,6 +138,9 @@ class NavigationPie(QtWidgets.QDialog):
 
     def show_at(self,point):
         screen=QtGui.QGuiApplication.screenAt(point) or QtGui.QGuiApplication.primaryScreen()
+        if screen is None:
+            self.move(round(point.x()-self.center.x()),round(point.y()-self.center.y()))
+            return
         bounds=screen.availableGeometry()
         self.move(max(bounds.left(),min(round(point.x()-self.center.x()),bounds.right()-self.width()+1)),
                   max(bounds.top(),min(round(point.y()-self.center.y()),bounds.bottom()-self.height()+1)))
@@ -187,13 +204,22 @@ class NavigationPie(QtWidgets.QDialog):
         painter.setPen(QtCore.Qt.PenStyle.NoPen);painter.setBrush(c['hub'])
         painter.drawEllipse(self.center,hub,hub)
         ink=ui_style.readable(c['hub'],c['text']) if self.isEnabled() else c['disabled']
-        painter.setPen(ink);font=painter.font();font.setBold(True);painter.setFont(font)
-        fh=self.fontMetrics().height();cx,cy=self.center.x(),self.center.y()
-        title_font=ui_style.scaled_font(font, min(1.0, 14.0 / max(10, len(self.title) * 1.2)))
+        painter.setPen(ink);font=QtGui.QFont(self._content_font);font.setBold(True);painter.setFont(font)
+        cx,cy=self.center.x(),self.center.y()
+        max_w=2*hub-10*self.scale
+        title_text=self.title or ''
+        title_font=QtGui.QFont(font)
+        if QtGui.QFontMetrics(title_font).horizontalAdvance(title_text)>max_w and max_w>0:
+            ratio=max(0.65,max_w/max(1,QtGui.QFontMetrics(title_font).horizontalAdvance(title_text)))
+            title_font=ui_style.scaled_font(font,ratio)
         painter.setFont(title_font)
-        painter.drawText(QtCore.QRectF(cx-hub+2,cy-fh,2*hub-4,fh),QtCore.Qt.AlignmentFlag.AlignCenter,self.title)
-        font=ui_style.scaled_font(font,.9);font.setBold(False);painter.setFont(font)
-        painter.drawText(QtCore.QRectF(cx-hub,cy+3*self.scale,2*hub,fh),QtCore.Qt.AlignmentFlag.AlignCenter,self.subtext)
+        tfh=painter.fontMetrics().height()
+        elided_title=painter.fontMetrics().elidedText(title_text,QtCore.Qt.TextElideMode.ElideRight,max(0,int(max_w)))
+        painter.drawText(QtCore.QRectF(cx-hub+4,cy-tfh-1*self.scale,2*hub-8,tfh+2),QtCore.Qt.AlignmentFlag.AlignCenter,elided_title)
+        sub_font=ui_style.scaled_font(self._content_font,.9);sub_font.setBold(False);painter.setFont(sub_font)
+        sfh=painter.fontMetrics().height()
+        elided_sub=painter.fontMetrics().elidedText(self.subtext or '',QtCore.Qt.TextElideMode.ElideRight,max(0,int(max_w)))
+        painter.drawText(QtCore.QRectF(cx-hub+4,cy+2*self.scale,2*hub-8,sfh+2),QtCore.Qt.AlignmentFlag.AlignCenter,elided_sub)
 
     def mouseMoveEvent(self,event):self.set_hovered(self.hit(event.position()))
 
@@ -209,11 +235,16 @@ class NavigationPie(QtWidgets.QDialog):
 
     def keyPressEvent(self,event):
         key=event.key();first=QtCore.Qt.Key.Key_1
-        if first<=key<first+len(self.labels):
+        count=len(self.labels)
+        if count and first<=key<first+count:
             self.selected=key-first;self.accept()
-        elif key in (QtCore.Qt.Key.Key_Left,QtCore.Qt.Key.Key_Up,QtCore.Qt.Key.Key_Right,QtCore.Qt.Key.Key_Down):
-            delta=-1 if key in (QtCore.Qt.Key.Key_Left,QtCore.Qt.Key.Key_Up) else 1
-            self.set_hovered((self.hovered+delta)%len(self.labels))
+        elif count and key in (QtCore.Qt.Key.Key_Left,QtCore.Qt.Key.Key_Up,QtCore.Qt.Key.Key_Right,QtCore.Qt.Key.Key_Down):
+            if self.hovered<0:
+                target=(count-1) if key in (QtCore.Qt.Key.Key_Left,QtCore.Qt.Key.Key_Up) else 0
+            else:
+                delta=-1 if key in (QtCore.Qt.Key.Key_Left,QtCore.Qt.Key.Key_Up) else 1
+                target=(self.hovered+delta)%count
+            self.set_hovered(target)
         elif key in (QtCore.Qt.Key.Key_Return,QtCore.Qt.Key.Key_Enter) and self.hovered>=0:
             self.selected=self.hovered;self.accept()
         else:super().keyPressEvent(event)

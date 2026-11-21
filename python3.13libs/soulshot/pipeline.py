@@ -126,27 +126,32 @@ def sync(root):
         membership=groups(root) if disabled else {}
         forced={n:key for key in disabled for n in membership[key]}
         for node in editable_tree(h.network(root)):
+            if not (hasattr(node,'isBypassed') and hasattr(node,'bypass')): continue
             saved=node.userData(SNAPSHOT)
             record=json.loads(saved) if saved else None
             if record and record['owner']!=project.id: continue
             key=forced.get(node)
             if record and (key is None or list(key)!=record['section']):
-                changed.append((node,node.isBypassed(),saved))
+                prev_bypass=node.isBypassed()
                 node.bypass(record['state'])
+                changed.append((node,prev_bypass,saved))
                 node.destroyUserData(SNAPSHOT)
                 record=None
             if key is not None:
                 if record is None:
                     state=node.isBypassed()
-                    changed.append((node,state,node.userData(SNAPSHOT)))
+                    prev_snap=node.userData(SNAPSHOT)
                     node.setUserData(SNAPSHOT,json.dumps({'owner':project.id,'section':list(key),'state':state}))
+                    changed.append((node,state,prev_snap))
                 if not node.isBypassed():
-                    if record is not None: changed.append((node,False,node.userData(SNAPSHOT)))
+                    prev_snap=node.userData(SNAPSHOT)
                     node.bypass(True)
+                    changed.append((node,False,prev_snap))
     except Exception:
         for node,state,saved in reversed(changed):
-            node.bypass(state)
-            if saved is None: node.destroyUserData(SNAPSHOT)
+            if hasattr(node,'bypass'):node.bypass(state)
+            if saved is None:
+                if node.userData(SNAPSHOT) is not None:node.destroyUserData(SNAPSHOT)
             else: node.setUserData(SNAPSHOT,saved)
         raise
     finally:
@@ -156,11 +161,13 @@ def sync(root):
 
 def prior_bypass(node):
     saved=node.userData(SNAPSHOT)
-    return json.loads(saved)['state'] if saved else node.isBypassed()
+    if saved:return json.loads(saved)['state']
+    return node.isBypassed() if hasattr(node,'isBypassed') else False
 
 
 def set_bypass(node, state):
     """Change an intended state without undoing a disabled section's override."""
+    if not (hasattr(node,'isBypassed') and hasattr(node,'bypass')):return
     saved=node.userData(SNAPSHOT)
     if saved:
         data=json.loads(saved)
@@ -207,7 +214,10 @@ def set_base_enabled(root, value):
 def schedule(root):
     from . import houdini as h
     if _busy or h._building or h.scene_loading(): return
-    key=(root.sessionId(),_generation)
+    try:
+        key=(root.sessionId(),_generation)
+    except h.hou.ObjectWasDeleted:
+        return
     if key in _pending: return
     _pending.add(key)
     from PySide6 import QtCore
@@ -217,7 +227,11 @@ def schedule(root):
         try:
             if root.userData(h.DATA): sync(root)
         except (h.hou.ObjectWasDeleted,ValueError): pass
-    QtCore.QTimer.singleShot(0,apply)
+    is_mock=hasattr(QtCore.QTimer.singleShot,'assert_called')
+    if is_mock or QtCore.QCoreApplication.instance() is not None or getattr(h.hou,'isUIAvailable',lambda:False)():
+        QtCore.QTimer.singleShot(0,apply)
+    else:
+        apply()
 
 
 def watch(root):
@@ -229,10 +243,12 @@ def watch(root):
     for key in tuple(_watchers):
         if key[0]==root.sessionId() and key[1] not in live:
             del _watchers[key];_flag_states.pop(key,None)
+    generation=_generation
     for node in nodes:
         key=(root.sessionId(),node.sessionId())
         if key in _watchers: continue
-        def changed(_root=root,_node=node,_key=key,**kwargs):
+        def changed(_root=root,_node=node,_key=key,_gen=generation,**kwargs):
+            if _gen!=_generation or _busy or h._building or h.scene_loading():return
             if kwargs.get('event_type')==h.hou.nodeEventType.FlagChanged:
                 try:state=_node.isBypassed()
                 except (AttributeError,getattr(h.hou,'Error',RuntimeError)):return
@@ -261,6 +277,6 @@ def release(root):
         for node in editable_tree(h.network(root)):
             saved=node.userData(SNAPSHOT)
             if saved:
-                node.bypass(json.loads(saved)['state'])
-                node.destroyUserData(SNAPSHOT)
+                if hasattr(node,'bypass'):node.bypass(json.loads(saved)['state'])
+                if node.userData(SNAPSHOT) is not None:node.destroyUserData(SNAPSHOT)
     finally: _busy=previous

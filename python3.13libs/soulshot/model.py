@@ -185,6 +185,9 @@ class Project:
     def option(self):
         return "soulshot_" + self.id
 
+    def find_shot(self, shot_id):
+        return next((s for s in self.shots if s.id == shot_id), None)
+
     def shot(self, shot_id):
         return next(s for s in self.shots if s.id == shot_id)
 

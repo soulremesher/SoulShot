@@ -4,8 +4,21 @@ if hou.isUIAvailable():
     from soulshot.houdini import install
     install()
 
-    from soulshot.shortcuts import install as install_shortcuts
-    install_shortcuts()
+    def _install_ui_hooks():
+        from PySide6 import QtWidgets
+        if QtWidgets.QApplication.instance() is None:
+            return
+        try:
+            hou.ui.removeEventLoopCallback(_install_ui_hooks)
+        except Exception:
+            pass
+        from soulshot.shortcuts import install as install_shortcuts
+        from soulshot.hud import install as install_hud
+        install_shortcuts()
+        install_hud()
 
-    from soulshot.hud import install as install_hud
-    install_hud()
+    from PySide6 import QtWidgets
+    if QtWidgets.QApplication.instance() is not None:
+        _install_ui_hooks()
+    elif hasattr(hou, 'ui') and hasattr(hou.ui, 'addEventLoopCallback'):
+        hou.ui.addEventLoopCallback(_install_ui_hooks)

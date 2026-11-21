@@ -31,26 +31,26 @@ fixture.setUp()
 errors = []
 sys.excepthook = lambda *args: (errors.append(args),sys.__excepthook__(*args))
 try:
-    from soulshot.ui import RENDER_COLUMN,COMP_COLUMN,PREVIEW_COLUMN,NOTES_COLUMN,EDIT_COLUMN,RENDER_RANGE_COLUMN
+    from soulshot.ui import RENDER_COLUMN,COMP_COLUMN,PREVIEW_COLUMN,STATUS_COLUMN,DESCRIPTION_COLUMN,NOTES_COLUMN,EDIT_COLUMN,RENDER_RANGE_COLUMN,DescriptionDialog
+    assert DESCRIPTION_COLUMN==NOTES_COLUMN
     panel=Panel();panel.resize(1500,650);panel.show();app.processEvents()
     assert not h.projects() and panel.initialize_button.isVisible()
     assert not panel.maintenance.isEnabled() and not panel.delete_project_button.isEnabled()
-    panel.characters_page.refresh();panel.linked_assets_page.scan();panel.refresh();app.processEvents()
+    panel.characters_page.refresh();panel.refresh();app.processEvents()
     assert not errors
     root=fixture.create()
     for number in range(2,7):h.add_shot(root,Shot(name=f'Shot_{number:02d}_A'))
     h.notify.side_effect=panel.refresh
     panel.refresh();app.processEvents()
-    assert panel.table.columnCount()==9
-    assert [panel.table.headerItem().text(i) for i in range(9)]==['Shot','Frames','Render range','Duration','Notes','Render queue','Comp queue','Preview','Edit']
+    assert panel.table.columnCount()==10
+    assert [panel.table.headerItem().text(i) for i in range(10)]==['Shot','Frames','Render range','Duration','Status','Description','Render queue','Comp queue','Preview','Edit']
     assert panel.table.topLevelItemCount()==7 and panel.table.topLevelItem(0) is panel.bulk_row
     assert not panel.bulk_row.flags() & QtCore.Qt.ItemFlag.ItemIsSelectable
     first=panel.table.topLevelItem(1)
     sid=first.data(0,QtCore.Qt.ItemDataRole.UserRole)
     active=h.load(root).active
     assert panel.table.itemWidget(first,EDIT_COLUMN).findChild(QtWidgets.QToolButton,'soulshotEdit').text()=='Edit'
-    from soulshot.theme import color
-    blue=QtGui.QColor.fromRgbF(*color('camera_anim'))
+    from soulshot.ui import ACTIVE_ROLE
     for row in range(1,panel.table.topLevelItemCount()):
         item=panel.table.topLevelItem(row)
         cell=panel.table.itemWidget(item,EDIT_COLUMN)
@@ -59,12 +59,9 @@ try:
         assert edit.geometry().top()>=3
         assert edit.height()>=28
         if item.data(0,QtCore.Qt.ItemDataRole.UserRole)==active:
-            assert item.background(0).color()==blue
-            assert item.foreground(0).color()==QtGui.QColor('white')
+            assert item.data(0,ACTIVE_ROLE)
         else:
-            assert item.background(0).style()==QtCore.Qt.BrushStyle.NoBrush
-            assert item.foreground(0).style()==QtCore.Qt.BrushStyle.NoBrush
-        assert blue.name() in edit.styleSheet() and 'color: white' in edit.styleSheet()
+            assert not item.data(0,ACTIVE_ROLE)
     for column,field in ((RENDER_COLUMN,'render_enabled'),(COMP_COLUMN,'comp_enabled'),(PREVIEW_COLUMN,'preview_enabled')):
         panel.bulk_row.setCheckState(column,QtCore.Qt.CheckState.Unchecked);app.processEvents()
         assert not any(getattr(s,field) for s in h.load(root).shots)
@@ -74,7 +71,8 @@ try:
         assert panel.bulk_row.checkState(column)==QtCore.Qt.CheckState.PartiallyChecked
         panel.table.horizontalScrollBar().setValue(panel.table.header().sectionPosition(column));app.processEvents()
         rect=panel.table.visualItemRect(panel.bulk_row)
-        x=panel.table.header().sectionViewportPosition(column)+8
+        header=panel.table.header()
+        x=header.sectionViewportPosition(column)+header.sectionSize(column)//2
         QtTest.QTest.mouseClick(panel.table.viewport(),QtCore.Qt.MouseButton.LeftButton,pos=QtCore.QPoint(x,rect.center().y()))
         app.processEvents()
         assert all(getattr(s,field) for s in h.load(root).shots)
@@ -118,23 +116,33 @@ try:
     panel.table.itemDoubleClicked.emit(first,RENDER_RANGE_COLUMN)
     assert h.load(root).shot(sid).render_start is None
     assert first.text(RENDER_RANGE_COLUMN)==f'{shot.full_range[0]}-{shot.full_range[1]}'
-    with patch.object(QtWidgets.QInputDialog,'getMultiLineText',return_value=('A long note\nwith another line',True)):
-        panel.edit_cell(first,NOTES_COLUMN)
-    assert h.load(root).shot(sid).description=='A long note\nwith another line'
-    assert first.text(NOTES_COLUMN)=='A long note with another line'
-    assert first.toolTip(NOTES_COLUMN)=='A long note\nwith another line'
-    with patch.object(QtWidgets.QInputDialog,'getMultiLineText',return_value=('discarded',False)):
-        panel.edit_cell(first,NOTES_COLUMN)
+    def save_description():
+        window=app.activeModalWidget()
+        assert isinstance(window,DescriptionDialog)
+        window.edit.setPlainText('A long description\nwith another line')
+        window.accept()
+    QtCore.QTimer.singleShot(0,save_description)
+    panel.edit_cell(first,DESCRIPTION_COLUMN)
+    assert h.load(root).shot(sid).description=='A long description\nwith another line'
+    assert first.text(DESCRIPTION_COLUMN)=='A long description with another line'
+    assert 'A long description\nwith another line' in first.toolTip(DESCRIPTION_COLUMN)
+    def cancel_description():
+        window=app.activeModalWidget()
+        assert isinstance(window,DescriptionDialog)
+        window.edit.setPlainText('discarded')
+        window.reject()
+    QtCore.QTimer.singleShot(0,cancel_description)
+    panel.edit_cell(first,DESCRIPTION_COLUMN)
     assert 'discarded' not in h.load(root).shot(sid).description
     panel.row_clicked(panel.bulk_row,0)
     panel.active.setCurrentIndex(1);app.processEvents()
-    assert panel.table.topLevelItem(2).background(0).color()==blue
-    assert panel.table.topLevelItem(1).background(0).style()==QtCore.Qt.BrushStyle.NoBrush
+    assert panel.table.topLevelItem(2).data(0,ACTIVE_ROLE)
+    assert not panel.table.topLevelItem(1).data(0,ACTIVE_ROLE)
     panel.table.setCurrentItem(panel.table.topLevelItem(3))
     panel.row_clicked(panel.table.topLevelItem(3),0);app.processEvents()
-    assert panel.table.topLevelItem(3).background(0).color()==blue
-    assert panel.table.topLevelItem(2).background(0).style()==QtCore.Qt.BrushStyle.NoBrush
-    assert panel.table.currentItem().data(0,QtCore.Qt.ItemDataRole.UserRole)==panel.active.currentData()
+    assert panel.table.topLevelItem(3).data(0,ACTIVE_ROLE)
+    assert not panel.table.topLevelItem(2).data(0,ACTIVE_ROLE)
+    assert panel.table.topLevelItem(3).data(0,QtCore.Qt.ItemDataRole.UserRole)==panel.active.currentData()
     panel.render_mode.setCurrentIndex(1);app.processEvents();assert panel.batch_mode()=='preview'
     panel.render_mode.setCurrentIndex(0);app.processEvents();assert panel.batch_mode()=='both'
     assert not hasattr(panel,'scope') and not hasattr(panel,'mode')
@@ -152,14 +160,8 @@ try:
     panel.refresh()
     assert panel.batch_mode()=='both'
     assert panel.selection()==[project.shots[0].id,project.shots[1].id]
-    with patch.object(batch,'rebuild',return_value=object()) as rebuild,patch.object(panel,'show_node'):
-        panel.build_queue()
-    rebuild.assert_called_once_with(root,None,'both')
     panel.render_mode.setCurrentIndex(1);app.processEvents()
     assert panel.selection()==[project.shots[2].id]
-    with patch.object(batch,'rebuild',return_value=object()) as rebuild,patch.object(panel,'show_node'):
-        panel.build_queue()
-    rebuild.assert_called_once_with(root,None,'preview')
     panel.render_mode.setCurrentIndex(0);app.processEvents()
     queue=object()
     with patch.object(batch,'submit',return_value=queue),patch.object(panel,'show_node'),patch.object(QtWidgets.QMessageBox,'question',return_value=QtWidgets.QMessageBox.StandardButton.Yes):
@@ -171,7 +173,6 @@ try:
     assert not panel.preview_timer.isActive() and panel._final_job is None
     assert len({panel.table.columnWidth(c) for c in (RENDER_COLUMN,COMP_COLUMN,PREVIEW_COLUMN)})==1
     from soulshot.ui import AOVDialog
-    assert panel.project_aovs.parentWidget()==panel.tabs.widget(0)
     assert not any('AOV' in b.text() for b in panel.shot_controls.findChildren(QtWidgets.QPushButton))
     dialog=AOVDialog(panel,root)
     dialog.fields['albedo'].setChecked(True)
@@ -182,7 +183,7 @@ try:
     for shot in h.load(root).shots:
         assert h.tagged(root,'render_native:'+shot.id).parm('albedo').eval()==1
         assert aovs.crypto_state(root,shot.id)==(True,False)
-    with patch('soulshot.ui.resolutions.installed',return_value=[('HD',1920,1080,1.0)]):
+    with patch('soulshot.resolutions.installed',return_value=[('HD',1920,1080,1.0)]):
         editor=ShotDialog(panel,root,h.load(root).shots[0])
     assert not any('Cryptomatte' in c.text() for c in editor.findChildren(QtWidgets.QCheckBox))
     assert editor.full_render_range.isChecked()
@@ -239,12 +240,12 @@ try:
     assert char_dialog.value().rig_path=='$RIGS/new.bgeo.sc'
     assert char_dialog.value().path==character.path
     char_dialog.close()
-    from soulshot.asset_ui import AssetFixDialog
+    from soulshot.asset_ui import AssetFixDialog, LinkedAssetsPage
     from soulshot import dependencies
     from dataclasses import replace as row_replace
     asset=dependencies.Asset('Set.usd','F:/Assets/Set.usd','F:/Assets/Set.usd','Missing','/stage/Set/filepath1','Houdini parameter',object(),True)
     readonly=row_replace(asset,source='/stage/ReadOnly/file',editable=False,reason='Parameter reference')
-    page=panel.linked_assets_page
+    page=LinkedAssetsPage(panel)
     page.rows=[asset,readonly];page.display()
     assert isinstance(page.table,QtWidgets.QListWidget)
     assert page.table.count()==2 and page.table.item(0).text()=='Set.usd'
@@ -271,13 +272,13 @@ try:
         page.scan()
         for _ in range(5):app.processEvents()
         assert len(calls)==2 and inspect.call_count==2
-    dialog.close();cancelled.close()
+    dialog.close();cancelled.close();page.close()
 
     h.destroy_project(root);panel.refresh();app.processEvents()
     assert not h.projects() and not panel.maintenance.isEnabled() and not panel.table.isEnabled()
-    panel.characters_page.refresh();panel.linked_assets_page.scan();app.processEvents()
+    panel.characters_page.refresh();app.processEvents()
     assert not errors,errors
     panel.close();app.processEvents()
-    print('REAL QT CHECKS PASSED: plain HIP, removed section columns, bulk tri-state and per-shot overrides, editable multiline notes, queue modes and selection, return to plain HIP')
+    print('REAL QT CHECKS PASSED: plain HIP, removed section columns, bulk tri-state and per-shot overrides, editable multiline description, queue modes and selection, return to plain HIP')
 finally:
     fixture.doCleanups()

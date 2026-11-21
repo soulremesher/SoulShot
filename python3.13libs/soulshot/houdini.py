@@ -79,7 +79,7 @@ def set_menu(parm, labels):
         for i, candidate in enumerate(actual):
             if candidate.casefold() == label.casefold():
                 template = parm.parmTemplate()
-                if template.type() == hou.parmTemplateType.String:value=items[i]
+                if template.type() in (getattr(hou.parmTemplateType, 'String', 'string'), 'string'):value=items[i]
                 elif hasattr(template,"menuUseToken") and template.menuUseToken():value=int(items[i])
                 else:value=i
                 if parm.eval()!=value:parm.set(value)
@@ -91,7 +91,10 @@ def node_of(parent, types, name):
     category=parent.childTypeCategory()
     lookup=getattr(hou,'nodeType',None)
     if lookup is not None and types:
-        exact=lookup(category,types[0])
+        try:
+            exact=lookup(category,types[0])
+        except TypeError:
+            exact=None
         if exact is not None and exact.name()==types[0]:
             return parent.createNode(types[0],node_name=name)
     available = category.nodeTypes()
@@ -186,25 +189,36 @@ def project_root(node):
 
 
 def destroy_project(root):
-    from . import obj_workspace
-    obj_workspace.retire(root)
-    # Never destroy /stage or enumerate unowned nodes for deletion.
-    owned = managed_nodes(root)
+    has_data = bool(root.userData(DATA))
     frames = [b for b in network(root).networkBoxes()
               if b.name().startswith(root.name() + '__')]
-    for node in reversed(owned):
-        if node == root:
-            continue
-        try:
-            node.destroy()
-        except hou.ObjectWasDeleted:
-            pass
+    if has_data:
+        from . import obj_workspace
+        obj_workspace.retire(root)
+        # Never destroy /stage or enumerate unowned nodes for deletion.
+        owned = managed_nodes(root)
+        for node in reversed(owned):
+            if node == root:
+                continue
+            try:
+                node.destroy()
+            except hou.ObjectWasDeleted:
+                pass
     for frame in frames:
         label = network(root).findStickyNote(frame.name() + "__label")
         if label is not None:
             label.destroy()
         frame.destroy()
-    root.destroy()
+    try:
+        sid = root.sessionId()
+        _project_cache.pop(sid, None)
+    except Exception:
+        pass
+    _node_cache.clear()
+    try:
+        root.destroy()
+    except hou.ObjectWasDeleted:
+        pass
 
 
 def reset_project_data():
@@ -216,22 +230,17 @@ def reset_project_data():
     import re
     from . import graph, aovs, pipeline
     global _busy
+    def _subchildren(container):
+        try:
+            return container.allSubChildren(recurse_in_locked_nodes=False)
+        except TypeError:
+            return container.allSubChildren()
     stage = hou.node('/stage')
-    nodes = (stage, *stage.allSubChildren()) if stage is not None else ()
+    nodes = (stage, *_subchildren(stage)) if stage is not None else ()
     obj=hou.node('/obj')
     if obj is not None:
         # Include managed rig File SOP metadata, while retaining all artist SOPs.
-        nodes=(*nodes,*(n for n in obj.allSubChildren() if n.userData(OWNER)))
-    # Restore forced bypasses even if the project JSON is corrupt.
-    previous_pipeline_busy=pipeline._busy
-    pipeline._busy=True
-    try:
-        for node in nodes:
-            snapshot=node.userData(pipeline.SNAPSHOT)
-            if snapshot:
-                node.bypass(json.loads(snapshot)['state'])
-    finally:
-        pipeline._busy=previous_pipeline_busy
+        nodes=(*nodes,*(n for n in _subchildren(obj) if n.userData(OWNER)))
     callbacks = set(graph._watchers.values()) | set(aovs._watched.values()) | set(pipeline._watchers.values())
     previous, graph_previous = _busy, graph._busy
     _busy = graph._busy = True
@@ -241,39 +250,54 @@ def reset_project_data():
             operation()
         except Exception as exc:
             failures.append(label + ': ' + str(exc))
+    # Restore forced bypasses even if the project JSON is corrupt.
+    previous_pipeline_busy=pipeline._busy
+    pipeline._busy=True
+    try:
+        for node in nodes:
+            snapshot=node.userData(pipeline.SNAPSHOT)
+            if snapshot and hasattr(node, 'bypass'):
+                attempt(node.path(), lambda n=node, s=snapshot: n.bypass(json.loads(s)['state']))
+    finally:
+        pipeline._busy=previous_pipeline_busy
     try:
         for node in nodes:
             # Remove only our callbacks; artist and other add-on callbacks stay.
             for events, callback in node.eventCallbacks():
                 if callback in callbacks:
-                    attempt(node.path(), lambda: node.removeEventCallback(events, callback))
+                    attempt(node.path(), lambda n=node, ev=events, cb=callback: n.removeEventCallback(ev, cb))
             role = node.userData(ROLE) or ''
             if role.startswith('switch:'):
                 # Preserve the currently selected branch before forgetting IDs.
-                def detach_switch():
-                    select = node.parm('input')
+                def detach_switch(n=node):
+                    select = n.parm('input')
                     if select is not None:
                         value = select.evalAsInt()
                         select.deleteAllKeyframes()
                         select.set(value)
-                    ids = node.parm('ss_shot_ids')
+                    ids = n.parm('ss_shot_ids')
                     if ids is not None:
                         ids.set('[]')
                 attempt(node.path(), detach_switch)
-            for key in node.userDataDict():
+            user_dict = node.userDataDict() if hasattr(node, 'userDataDict') else {}
+            for key in tuple(user_dict):
                 if key.startswith('soulshot.'):
-                    attempt(node.path() + '/' + key, lambda: node.destroyUserData(key))
+                    attempt(node.path() + '/' + key, lambda n=node, k=key: n.destroyUserData(k))
         for name in hou.contextOptionNames():
             if re.fullmatch(r'soulshot_[0-9a-f]{12}', name):
-                attempt(name, lambda: hou.removeContextOption(name))
+                attempt(name, lambda opt=name: hou.removeContextOption(opt))
         _last_frames.clear()
         _camera_requests.clear()
         _node_cache.clear()
-        graph._watchers.clear()
-        aovs._watched.clear()
-        aovs._catalog.clear()
-        aovs._notify_pending = False
+        _project_cache.clear()
+        graph.clear()
+        aovs.clear()
         pipeline.clear()
+        try:
+            from .settings_houdini import clear_native_cache
+            clear_native_cache()
+        except Exception:
+            pass
     finally:
         _busy, graph._busy = previous, graph_previous
     notify()
@@ -297,19 +321,23 @@ def role_scoped(fn):
     return wrapped
 
 
+def _is_live_role_node(node, role, owner):
+    if node is None or getattr(node, 'destroyed', False):
+        return False
+    try:
+        return node.userData(ROLE) == role and node.userData(OWNER) == owner
+    except hou.ObjectWasDeleted:
+        return False
+
+
 def tagged(root, role):
     if role.startswith('out:') and root.userData('soulshot.scaffold') in ('2', '3'):
         role = 'switch:' + role.split(':', 1)[1]
+    owner = _read(root).id
     key = (root.sessionId(), role)
     cached = _node_cache.get(key)
-    if getattr(cached, 'destroyed', False):
-        cached = None
-    if cached is not None:
-        try:
-            if cached.userData(ROLE) == role:
-                return cached
-        except hou.ObjectWasDeleted:
-            pass
+    if _is_live_role_node(cached, role, owner):
+        return cached
     # Populate all available roles in one traversal on a cache miss, rather
     # than repeating the traversal for every newly requested role.
     scope=_role_scopes.get(root.sessionId())
@@ -320,9 +348,12 @@ def tagged(root, role):
             role_value=node.userData(ROLE)
             if role_value:roles.setdefault(role_value,[]).append(node)
         if scope is not None:scope['roles']=roles
-    for role_value,nodes in roles.items():
-        if len(nodes)==1:_node_cache[(root.sessionId(),role_value)]=nodes[0]
-    matches=roles.get(role,[])
+        for role_value,nodes in roles.items():
+            if len(nodes)==1:_node_cache[(root.sessionId(),role_value)]=nodes[0]
+    raw_matches=roles.get(role,[])
+    matches=[n for n in raw_matches if _is_live_role_node(n, role, owner)]
+    if len(matches) != len(raw_matches) and roles is not None:
+        roles[role] = matches
     if len(matches) != 1:
         raise ValueError(f"Expected one managed node '{role}', found {len(matches)}. "
                          "Restore the missing node or undo the network edit.")
@@ -431,12 +462,18 @@ def create_project(project, base=None, default_shot=True):
     if stage is None:
         raise ValueError("Open a scene with a /stage Solaris network first.")
     root = None
+    initial_shots = list(project.shots)
+    initial_active = project.active
     with hou.undos.group("Create Soul Shot project"):
         try:
             existing = stage.children()
             x = max((n.position()[0] for n in existing), default=-8) + 8
             root = stage.createNode('null', 'OUT_BASE_' + slug(project.name))
-            save(root, project)
+            if initial_shots:
+                from dataclasses import replace as _dc_replace
+                save(root, _dc_replace(project, shots=[], active=''))
+            else:
+                save(root, project)
             root.setUserData('soulshot.scaffold', '3')
             root.setUserData('soulshot.flow_order', '2')
             tag(root, project, 'base')
@@ -471,7 +508,11 @@ def create_project(project, base=None, default_shot=True):
             previous.setDisplayFlag(True)
             install()
             publish_options(root)
-            if default_shot and not project.shots:
+            if initial_shots:
+                add_shots(root, initial_shots)
+                if initial_active:
+                    activate(root, initial_active)
+            elif default_shot and not project.shots:
                 add_shot(root, Shot(name='Shot_01_A', start=project.start))
             else:
                 organize(root)
@@ -512,13 +553,22 @@ def add_flat_section(root, shot, section, title, y, color, index, previous,
         visit(end)
         copies = hou.copyNodesTo(tuple(selected), network(root))
         mapping = dict(zip(selected, copies))
+        if original not in mapping or end not in mapping:
+            for c in copies:
+                try:
+                    c.destroy()
+                except hou.ObjectWasDeleted:
+                    pass
+            raise ValueError(f"Cannot duplicate {section} section for {shot.name}: boundary nodes are disconnected from {end.path()}.")
         branch, terminal = mapping[original], mapping[end]
         offset = root.position() + hou.Vector2((index*4, y)) - original.position()
         old_name = slug(project.shot(duplicate_id).name)
         for old, new in mapping.items():
             role = old.userData(ROLE)
             tag(new, project, role[:-len(duplicate_id)] + shot.id if role else 'art:' + shot.id)
-            new.setName(old.name().replace(old_name, name), unique_name=True)
+            old_node_name = old.name()
+            new_node_name = (name + old_node_name[len(old_name):]) if old_node_name.startswith(old_name) else old_node_name
+            new.setName(new_node_name, unique_name=True)
             new.setPosition(old.position() + offset)
             for slot, upstream in enumerate(old.inputs()):
                 if upstream is not None:
@@ -598,6 +648,101 @@ def organize(root):
     return res
 
 
+def _assign_auto_camera_path(shot):
+    camera_name = slug(shot.name).replace('-', '_')
+    if camera_name[0].isdigit():
+        camera_name = '_' + camera_name
+    shot.camera = '/cameras/' + camera_name
+
+
+def _create_shot_sections(root, project, shot, index, automatic_camera, duplicate_id=None):
+    previous = tagged(root, "base")
+    for section, title, y, color in SECTIONS:
+        role = f"{section}:{shot.id}"
+        if is_flat(root):
+            add_flat_section(root, shot, section, title, y, color, index,
+                             previous, automatic_camera, duplicate_id)
+            previous = tagged(root, 'out:' + section)
+            continue
+        if duplicate_id:
+            original = tagged(root, f"{section}:{duplicate_id}")
+            branch = hou.copyNodesTo((original,), root)[0]
+            branch.setName(slug(shot.name) + '_' + section.upper() + '_EDIT', unique_name=True)
+            tag(branch, project, role)
+            # Retag descendants; they are artist-owned and never regenerated.
+            for child in branch.allSubChildren():
+                if child.userData(ROLE):
+                    child.destroyUserData(ROLE)
+                if child.userData(OWNER):
+                    child.destroyUserData(OWNER)
+        else:
+            branch = make(root, root, ("subnet",), slug(shot.name) + '_' + section.upper() + '_EDIT', role)
+            output = node_of(branch, ("null",), "OUT")
+            output.setInput(0, branch.indirectInputs()[0])
+            subnet_output(branch, output)
+        if section == 'camera_anim' and automatic_camera:
+            cameras = [n for n in branch.allSubChildren() if n.userData('soulshot.auto_camera')]
+            if cameras:
+                camera = cameras[0]
+                camera.setName(slug(shot.name), unique_name=True)
+            else:
+                camera = node_of(branch, ('camera',), slug(shot.name))
+                camera.setInput(0, branch.indirectInputs()[0])
+                camera.setPosition(hou.Vector2((0, 2)))
+                branch.node('OUT').setInput(0, camera)
+            camera.setUserData('soulshot.auto_camera', '1')
+            parameter(camera, ('primpath',), ('Primitive Path',)).set(shot.camera)
+        branch.setInput(0, previous)
+        branch.setPosition(hou.Vector2((index * 3, y)))
+        branch.setComment(shot.name + " | " + title)
+        branch.setGenericFlag(hou.nodeFlag.DisplayComment, True)
+        switch = tagged(root, "switch:" + section)
+        terminal = make(root, root, ('null',), slug(shot.name) + '_' + section.upper(),
+                        'terminal:' + section + ':' + shot.id, branch, (index * 3, y - 2))
+        switch.setInput(index, terminal)
+        switch.parm("ss_shot_ids").set(json.dumps([s.id for s in project.shots]))
+        all_nodes = [n for n in managed_nodes(root) if (n.userData(ROLE) or '').startswith(
+            (section + ':', 'terminal:' + section + ':'))]
+        box(root, "box_" + section, title, color, all_nodes or [branch, terminal])
+        previous = tagged(root, "out:" + section)
+
+
+def _rollback_added_shots(root, old_data, slots, before, before_obj, new_shot_ids):
+    from . import obj_workspace
+    for n in reversed(managed_nodes(root)):
+        if n not in before:
+            try:
+                n.destroy()
+            except hou.ObjectWasDeleted:
+                pass
+    try:
+        current_obj = obj_workspace.owned(root)
+    except Exception:
+        current_obj = ()
+    for n in reversed(current_obj):
+        if n in before_obj:
+            continue
+        role = n.userData(ROLE) or ''
+        t = n.type().name().split('::')[0] if hasattr(n, 'type') else ''
+        if t == 'lopimportcam' or any(role.endswith(':' + sid) for sid in new_shot_ids):
+            try:
+                n.destroy()
+            except hou.ObjectWasDeleted:
+                pass
+    root.setUserData(DATA, old_data)
+    _node_cache.clear()
+    load(root)
+    for section, *_ in SECTIONS:
+        switch = tagged(root, "switch:" + section)
+        switch.parm("ss_shot_ids").set(slots[section])
+    try:
+        from . import batch
+        batch.sync_all_shots(root)
+    except Exception as recovery:
+        root.setUserData('soulshot.warnings', 'Batch queue recovery: ' + str(recovery))
+    publish_options(root)
+
+
 @construction
 def add_shot(root, shot, duplicate_id=None):
     from .sections import upgrade, reorder
@@ -606,17 +751,14 @@ def add_shot(root, shot, duplicate_id=None):
     shot = copy.deepcopy(shot)
     automatic_camera = not shot.camera
     if duplicate_id:
-        from .settings_houdini import adopt
-        source=adopt(root).shot(duplicate_id)
-        shot.overrides=copy.deepcopy(source.overrides)
+        shot.obj_camera = ''
         original_branch = tagged(root, 'camera_anim:' + duplicate_id)
         automatic_camera = bool(original_branch.userData('soulshot.auto_camera')) or any(n.userData('soulshot.auto_camera') for n in original_branch.allSubChildren())
     if automatic_camera:
-        camera_name = slug(shot.name).replace('-', '_')
-        if camera_name[0].isdigit():
-            camera_name = '_' + camera_name
-        shot.camera = '/cameras/' + camera_name
+        _assign_auto_camera_path(shot)
     project = load(root)
+    from . import render_pipeline
+    render_pipeline.validate_name(project, shot)
     project.shots.append(shot)
     project.active = shot.id
     project.validate()
@@ -624,91 +766,103 @@ def add_shot(root, shot, duplicate_id=None):
     slots = {section: tagged(root, "switch:"+section).parm("ss_shot_ids").evalAsString()
              for section, *_ in SECTIONS}
     before = set(managed_nodes(root))
+    from . import obj_workspace
+    before_obj = set(obj_workspace.owned(root))
     with hou.undos.group("Add Soul Shot"):
         try:
+            if duplicate_id:
+                from .settings_houdini import adopt
+                source = adopt(root, [duplicate_id]).shot(duplicate_id)
+                shot.overrides = copy.deepcopy(source.overrides)
+                project = load(root)
+                project.shots.append(shot)
+                project.active = shot.id
+                project.validate()
             save(root, project)
             index = len(project.shots)
-            previous = tagged(root, "base")
-            for section, title, y, color in SECTIONS:
-                role = f"{section}:{shot.id}"
-                if is_flat(root):
-                    add_flat_section(root, shot, section, title, y, color, index,
-                                     previous, automatic_camera, duplicate_id)
-                    previous = tagged(root, 'out:' + section)
-                    continue
-                if duplicate_id:
-                    original = tagged(root, f"{section}:{duplicate_id}")
-                    branch = hou.copyNodesTo((original,), root)[0]
-                    branch.setName(slug(shot.name) + '_' + section.upper() + '_EDIT', unique_name=True)
-                    tag(branch, project, role)
-                    # Retag descendants; they are artist-owned and never regenerated.
-                    for child in branch.allSubChildren():
-                        if child.userData(ROLE):
-                            child.destroyUserData(ROLE)
-                        if child.userData(OWNER):
-                            child.destroyUserData(OWNER)
-                else:
-                    branch = make(root, root, ("subnet",), slug(shot.name) + '_' + section.upper() + '_EDIT', role)
-                    output = node_of(branch, ("null",), "OUT")
-                    output.setInput(0, branch.indirectInputs()[0])
-                    subnet_output(branch, output)
-                if section == 'camera_anim' and automatic_camera:
-                    cameras = [n for n in branch.allSubChildren() if n.userData('soulshot.auto_camera')]
-                    if cameras:
-                        camera = cameras[0]
-                        camera.setName(slug(shot.name), unique_name=True)
-                    else:
-                        camera = node_of(branch, ('camera',), slug(shot.name))
-                        camera.setInput(0, branch.indirectInputs()[0])
-                        camera.setPosition(hou.Vector2((0, 2)))
-                        branch.node('OUT').setInput(0, camera)
-                    camera.setUserData('soulshot.auto_camera', '1')
-                    parameter(camera, ('primpath',), ('Primitive Path',)).set(shot.camera)
-                branch.setInput(0, previous)
-                branch.setPosition(hou.Vector2((index * 3, y)))
-                branch.setComment(shot.name + " | " + title)
-                branch.setGenericFlag(hou.nodeFlag.DisplayComment, True)
-                switch = tagged(root, "switch:" + section)
-                terminal = make(root, root, ('null',), slug(shot.name) + '_' + section.upper(),
-                                'terminal:' + section + ':' + shot.id, branch, (index * 3, y - 2))
-                switch.setInput(index, terminal)
-                switch.parm("ss_shot_ids").set(json.dumps([s.id for s in project.shots]))
-                box(root, "box_" + section, title, color, [branch, terminal])
-                previous = tagged(root, "out:" + section)
+            _create_shot_sections(root, project, shot, index, automatic_camera, duplicate_id)
             publish_options(root)
             build_outputs(root, shot, index, duplicate_id)
-            from . import autofocus
-            autofocus.apply(root,shot)
-            from . import animation
-            animation.ensure(root,shot)
+            from . import autofocus, animation
+            autofocus.apply(root, shot)
+            animation.ensure(root, shot)
             organize(root)
             if not is_flat(root):
                 from . import batch
-                batch.sync_shot_queue(root,shot.id)
-                batch.organize(root,synchronize=False)
+                batch.sync_shot_queue(root, shot.id)
+                batch.organize(root, synchronize=False)
             publish_options(root)
             activate(root, shot.id)
         except Exception:
-            # Roll back only nodes created by this operation, never existing artwork.
-            for n in reversed(managed_nodes(root)):
-                if n not in before:
-                    try:
-                        n.destroy()
-                    except hou.ObjectWasDeleted:
-                        pass
-            root.setUserData(DATA, old_data)
-            old = load(root)
-            for section, *_ in SECTIONS:
-                switch = tagged(root, "switch:" + section)
-                switch.parm("ss_shot_ids").set(slots[section])
-            try:
-                from . import batch
-                batch.sync_all_shots(root)
-            except Exception as recovery:
-                root.setUserData('soulshot.warnings','Batch queue recovery: '+str(recovery))
-            publish_options(root)
+            _rollback_added_shots(root, old_data, slots, before, before_obj, {shot.id})
             raise
     notify()
+
+
+@construction
+def add_shots(root, shots, description_updates=None):
+    """Atomically create multiple shots and/or update descriptions in one undo step."""
+    shots_list = [copy.deepcopy(s) for s in shots]
+    updates = dict(description_updates or {})
+    if not shots_list and not updates:
+        return ([], [])
+    from .sections import upgrade, reorder
+    upgrade(root)
+    reorder(root)
+    project = load(root)
+    old_active = project.active
+    for sid, text in updates.items():
+        project.shot(sid).description = text
+    from . import render_pipeline
+    auto_flags = []
+    for shot in shots_list:
+        automatic_camera = not shot.camera
+        if automatic_camera:
+            _assign_auto_camera_path(shot)
+        auto_flags.append(automatic_camera)
+        project.shots.append(shot)
+        render_pipeline.validate_name(project, shot)
+    if shots_list and not project.active:
+        project.active = shots_list[0].id
+    project.validate()
+    if not shots_list:
+        with hou.undos.group("Import Soul Shot CSV"):
+            save(root, project)
+        notify()
+        return ([], list(updates.keys()))
+    old_data = root.userData(DATA)
+    slots = {section: tagged(root, "switch:" + section).parm("ss_shot_ids").evalAsString()
+             for section, *_ in SECTIONS}
+    before = set(managed_nodes(root))
+    from . import obj_workspace
+    before_obj = set(obj_workspace.owned(root))
+    new_ids = {s.id for s in shots_list}
+    with hou.undos.group("Import Soul Shot CSV"):
+        try:
+            save(root, project)
+            base_index = len(project.shots) - len(shots_list)
+            from . import autofocus, animation
+            for offset, (shot, auto_cam) in enumerate(zip(shots_list, auto_flags), 1):
+                index = base_index + offset
+                _create_shot_sections(root, project, shot, index, auto_cam, None)
+                build_outputs(root, shot, index, None)
+                autofocus.apply(root, shot)
+                animation.ensure(root, shot)
+            publish_options(root)
+            organize(root)
+            if not is_flat(root):
+                from . import batch
+                batch.sync_all_shots(root)
+                batch.organize(root, synchronize=False)
+            publish_options(root)
+            target_active = old_active if old_active else shots_list[0].id
+            if target_active:
+                activate(root, target_active)
+        except Exception:
+            _rollback_added_shots(root, old_data, slots, before, before_obj, new_ids)
+            raise
+    notify()
+    return (shots_list, list(updates.keys()))
 
 
 def set_range(node, start, end):
@@ -743,6 +897,7 @@ def build_outputs(root, shot, index, duplicate_id=None):
             tag(crypto, project, 'crypto:' + shot.id)
             crypto.setName(slug(shot.name) + '_CRYPTOMATTE', unique_name=True)
             crypto.setInput(0, beauty_tail)
+            render_pipeline.crypto(root, shot, crypto)
             settings.setInput(0, crypto)
     render = make(root, root, ("usdrender_rop",), slug(shot.name) + "_RENDER",
                   "render:" + shot.id, settings, (index*4, -40))
@@ -771,14 +926,15 @@ def build_outputs(root, shot, index, duplicate_id=None):
                      image, (0, -3))
     comp.setPosition(root.position() + hou.Vector2((index*4, -47)) if is_flat(root) else hou.Vector2((index*4, 0)))
     comp.setComment(shot.name + " | Insert processing between READ_RENDER and WRITE_COMP")
-    box(root, "box_render", "RENDERING", section_color('render'), [native, settings, render])
-    if is_flat(root):
-        box(root, 'box_comp', 'COMPOSITING', section_color('comp'), [comp])
+    if not is_flat(root):
+        render_nodes = [n for n in managed_nodes(root) if (n.userData(ROLE) or '').startswith(
+            ('render_native:', 'settings:', 'render:'))]
+        box(root, "box_render", "RENDERING", section_color('render'), render_nodes or [native, settings, render])
     render_pipeline.link_comp(root,shot,fresh=True)
     update_output_parameters(root, shot)
 
 
-def configure_native_settings(node, project, shot=None, fresh=False):
+def configure_native_settings(node, project, shot=None, fresh=False, legacy_project=None):
     """Only metadata-owned fields are synchronized; artist quality settings remain."""
     for name in ('resolution_control', 'camera_control', 'pixelAspectRatio_control'):
         control = node.parm(name)
@@ -808,7 +964,12 @@ def configure_native_settings(node, project, shot=None, fresh=False):
         apply_native(node, project, shot)
     if shot:
         from . import render_pipeline
-        render_pipeline.identity(node,project,shot,fresh)
+        legacy_outputs=()
+        if legacy_project is not None:
+            legacy_shot=legacy_project.find_shot(shot.id)
+            if legacy_shot is not None:
+                legacy_outputs=(legacy_project.output(legacy_shot),)
+        render_pipeline.identity(node,project,shot,fresh,legacy_outputs=legacy_outputs)
         set_managed(parameter(node, ('camera',)),shot.camera)
 
 
@@ -851,13 +1012,16 @@ def ensure_native_settings(root, shot):
         project = load(root)
         settings = tagged(root, 'settings:' + shot.id)
         upstream = settings.inputs()[0] if settings.inputs() else None
-        native = create_native_settings(root, shot, project.shots.index(shot)+1)
+        shot_index = next(i for i, s in enumerate(project.shots) if s.id == shot.id) + 1
+        native = create_native_settings(root, shot, shot_index)
         if upstream is not None:
             tagged(root,'render_input:' + shot.id).setInput(0,upstream)
         native.setPosition(settings.position() + hou.Vector2((0, 2)))
         from . import render_pipeline
         settings.setInput(0,render_pipeline.ensure_beauty(root,shot))
-        box(root, 'box_render', 'RENDERING', section_color('render'), [native])
+        render_nodes = [n for n in managed_nodes(root) if (n.userData(ROLE) or '').startswith(
+            ('render_native:', 'settings:', 'render:'))]
+        box(root, 'box_render', 'RENDERING', section_color('render'), render_nodes or [native])
         return native
 
 
@@ -893,9 +1057,9 @@ def ensure_cryptomatte(root, shot):
 
 
 @role_scoped
-def update_output_parameters(root, shot):
+def update_output_parameters(root, shot, legacy_project=None):
     project = _read(root)
-    configure_native_settings(ensure_native_settings(root, shot), project, shot)
+    configure_native_settings(ensure_native_settings(root, shot), project, shot, legacy_project=legacy_project)
     from . import render_pipeline
     render_pipeline.ensure_beauty(root,shot)
     from . import aovs
@@ -908,9 +1072,9 @@ def update_output_parameters(root, shot):
     value='BRAY_HdKarmaXPU' if resolve_shot_settings(project,shot)['karma']['engine']=='xpu' else 'BRAY_HdKarma'
     if renderer.evalAsString()!=value:renderer.set(value)
     set_range(render, *shot.render_range)
-    render_pipeline.link_comp(root,shot)
+    render_pipeline.link_comp(root,shot,legacy_project=legacy_project)
     from . import preview
-    preview.ensure(root,shot)
+    preview.ensure(root,shot,legacy_project=legacy_project)
 
 
 def author_settings(node):
@@ -961,33 +1125,42 @@ def update_shot(root, shot):
         project=load(root)
         index=next(i for i,s in enumerate(project.shots) if s.id==shot.id)
         project.shots[index]=copy.deepcopy(shot);save(root,project);notify();return
+    from . import cameras as camera_sources
+    if shot.obj_camera:
+        camera_sources.validate_source(shot.obj_camera)
+    from .render_pipeline import validate_name
+    validate_name(_read(root), shot)
     from .settings_houdini import adopt
     before_adoption = _read(root).shot(shot.id)
     adopted = adopt(root,[shot.id]).shot(shot.id)
     if shot.overrides == before_adoption.overrides:
         shot = copy.deepcopy(shot)
         shot.overrides = copy.deepcopy(adopted.overrides)
-    from . import cameras as camera_sources
-    if shot.obj_camera:
-        camera_sources.validate_source(shot.obj_camera)
     project = load(root)
-    from .render_pipeline import validate_name
+    legacy_project = copy.deepcopy(project)
     validate_name(project,shot)
     index = next(i for i, s in enumerate(project.shots) if s.id == shot.id)
     previous = project.shots[index]
     shot = copy.deepcopy(shot)
+    if shot.name != previous.name and shot.key == previous.key:
+        shot.key = slug(shot.name)
     render_fields={'overrides','width','height','pixel_aspect','render_start','render_end','render_version','comp_version','cryptomatte','description','status'}
     changed={field.name for field in fields(shot) if getattr(shot,field.name)!=getattr(project.shots[index],field.name)}
     if changed <= render_fields:
         from .settings_houdini import transaction
+        from .graph import optional
         project.shots[index]=shot;project.validate()
         with hou.undos.group('Edit SoulShot render configuration'),transaction(root,[shot.id]):
             from .settings import resolve_shot_settings
             shot.cryptomatte=any(resolve_shot_settings(project,shot)['crypto'].values())
+            had_crypto = optional(root, 'crypto:' + shot.id) is not None
             save(root,project);update_output_parameters(root,shot)
             settings=tagged(root,'settings:'+shot.id)
             if settings.type().name().split('::')[0]=='pythonscript':
                 parameter(settings,('python','code')).set('from soulshot.houdini import author_settings\nauthor_settings(hou.pwd())\n# revision '+str(__import__('time').time_ns()))
+            has_crypto = optional(root, 'crypto:' + shot.id) is not None
+            if has_crypto != had_crypto or shot.cryptomatte != previous.cryptomatte:
+                organize(root)
         notify()
         return
     cameras = [n for n in managed_nodes(root) if n.userData('soulshot.auto_camera')
@@ -1004,6 +1177,8 @@ def update_shot(root, shot):
     project.shots[index] = shot
     project.validate()
     old = root.userData(DATA)
+    orig_cam_node = hou.node(shot.obj_camera) if shot.obj_camera else (hou.node(previous.obj_camera) if previous.obj_camera else None)
+    orig_cam_name = orig_cam_node.name() if orig_cam_node is not None and hasattr(orig_cam_node, 'name') else None
     from .settings_houdini import transaction
     with hou.undos.group("Edit Soul Shot"), transaction(root):
         try:
@@ -1021,18 +1196,24 @@ def update_shot(root, shot):
                 save(root, project)
             from . import autofocus
             focus_added=autofocus.apply(root,shot,previous)
-            update_output_parameters(root, shot)
+            update_output_parameters(root, shot, legacy_project=legacy_project)
             from . import obj_workspace
             obj_workspace.sync(root)
             # ROP paths are string parameters; explicitly repair unsnapshotted tasks.
             for node in managed_nodes(root):
                 role = node.userData(ROLE)
-                if role in ('batch_render:' + shot.id, 'batch_comp:' + shot.id):
+                if role in ('batch_render:' + shot.id, 'batch_comp:' + shot.id, 'batch_preview:' + shot.id):
                     external = node.parm('useexternalhip')
                     if external is not None and external.evalAsInt():
                         continue
-                    target = 'render:' if role.startswith('batch_render:') else 'comp_output:'
-                    node.parm('roppath').set(tagged(root, target + shot.id).path())
+                    target = ('render:' if role.startswith('batch_render:') else
+                              'comp_output:' if role.startswith('batch_comp:') else 'preview:')
+                    ropparm = node.parm('roppath')
+                    if ropparm is not None:
+                        ropparm.set(tagged(root, target + shot.id).path())
+            if shot.name != previous.name and any(shot.id in s.inherit.values() for s in project.shots):
+                from . import inheritance
+                inheritance.sync(root)
             for section, title, *_ in SECTIONS:
                 tagged(root, f"{section}:{shot.id}").setComment(shot.name + " | " + title)
             # User-data changes alone do not guarantee invalidation of a Python LOP.
@@ -1052,6 +1233,12 @@ def update_shot(root, shot):
                 node.setName(name, unique_name=True)
             for camera, path in camera_paths:
                 camera.parm('primpath').set(path)
+            if orig_cam_node is not None and orig_cam_name and hasattr(orig_cam_node, 'setName'):
+                try:
+                    if orig_cam_node.name() != orig_cam_name:
+                        orig_cam_node.setName(orig_cam_name, unique_name=True)
+                except Exception:
+                    pass
             if shot.obj_camera or previous.obj_camera:
                 camera_sources.apply(root, previous)
             from .graph import optional
@@ -1063,6 +1250,7 @@ def update_shot(root, shot):
     notify()
 
 
+@construction
 def set_batch_enabled(root, shot_id, render, comp):
     project = load(root)
     shot = project.shot(shot_id)
@@ -1110,16 +1298,23 @@ def set_queue_flags(root,ids,field,value):
         except Exception:
             root.setUserData(DATA,old)
             for key,value in queue_state.items():
-                if value is None:tops.destroyUserData(key)
+                if value is None:
+                    if tops.userData(key) is not None:tops.destroyUserData(key)
                 else:tops.setUserData(key,value)
             for node,sources in wires.items():
-                for i in range(max(len(node.inputs()),len(sources))):node.setInput(i,sources[i] if i<len(sources) else None)
+                try:
+                    for i in range(max(len(node.inputs()),len(sources))):node.setInput(i,sources[i] if i<len(sources) else None)
+                except hou.ObjectWasDeleted:
+                    pass
             for node in tops.children():
-                if node not in before:node.destroy()
+                if node not in before:
+                    try:node.destroy()
+                    except hou.ObjectWasDeleted:pass
             _node_cache.clear()
             raise
 
 
+@construction
 def refresh_project_structure(root):
     """Upgrade managed settings/frames without replacing artist chains."""
     from . import graph
@@ -1220,7 +1415,9 @@ def focus_shot_camera(root, shot, context=None):
                     if pane_context(pane)!=context:continue
                 viewport=pane.selectedViewport()
                 if viewport is None:continue
-                if pwd.childTypeCategory().name()=='Lop':
+                cat = pwd.childTypeCategory() if hasattr(pwd, 'childTypeCategory') else None
+                if cat is not None and cat.name()=='Lop':
+                    if not current.camera:continue
                     expected=current.camera
                     if viewport.cameraPath()!=expected:viewport.setCamera(expected)
                 elif pwd.path()=='/obj' or pwd.path().startswith('/obj/'):
@@ -1369,8 +1566,20 @@ def _hip_changed(event):
     pipeline.clear()
     graph.clear()
     aovs.clear()
+    try:
+        from .settings_houdini import clear_native_cache
+        clear_native_cache()
+    except Exception:
+        pass
     roots=projects()
-    if roots:_restore_scene(roots)
+    if roots:
+        try:
+            _restore_scene(roots)
+            for root in roots:
+                graph.watch(root)
+                aovs.watch(root)
+        except Exception:
+            notify()
     else:notify()
 
 
@@ -1419,6 +1628,8 @@ def notify():
 def camera_paths(root):
     """Explicit user-requested cook only."""
     stage = tagged(root, "out:camera_anim").stage()
+    if stage is None:
+        return []
     return sorted(str(p.GetPath()) for p in stage.Traverse() if p.GetTypeName() == "Camera")
 
 

@@ -65,7 +65,10 @@ def ensure(root,shot,section):
     except Exception:
         for n,i in consumers: n.setInput(i,entry)
         output.setInput(0,old)
-        for n in reversed(made): n.destroy()
+        for n in reversed(made):
+            try:n.destroy()
+            except Exception:pass
+        h._node_cache.clear()
         raise
 
 
@@ -76,18 +79,35 @@ def sync(root):
     saved=[]
     for node in before:
         if (node.userData(h.ROLE) or '').startswith('inherit:'):
-            for name in ('loppath','layerbreak','optioncount','optionname1','optiontype1','optionstrvalue1'):
+            for name in ('loppath','layerbreak','createoptionsblock','optioncount','optionname1','optiontype1','optionstrvalue1'):
                 parm=node.parm(name)
-                if parm is not None: saved.append((parm,parm.eval()))
+                if parm is None or getattr(parm,'isLocked',lambda:False)():continue
+                keys=parm.keyframes() if hasattr(parm,'keyframes') else ()
+                is_str=parm.parmTemplate().type()==hou.parmTemplateType.String and not keys
+                val=parm.unexpandedString() if is_str else parm.eval()
+                saved.append((parm,keys,val,is_str))
     try:
         _sync(root)
     except Exception:
         for node,inputs in wires.items():
-            for index in range(max(len(inputs),len(node.inputs()))):
-                node.setInput(index,inputs[index] if index<len(inputs) else None)
-        for parm,value in saved:
-            if value is not None: parm.set(value)
-        for node in set(h.network(root).children())-before: node.destroy()
+            for index,src in enumerate(inputs):
+                if (node.inputs()[index] if index<len(node.inputs()) else None)!=src:
+                    node.setInput(index,src)
+            for index in range(len(node.inputs())-1,len(inputs)-1,-1):
+                node.setInput(index,None)
+        for parm,keys,value,is_str in saved:
+            if getattr(parm,'isLocked',lambda:False)():continue
+            if keys:
+                if parm.keyframes()!=keys:
+                    parm.deleteAllKeyframes();parm.setKeyframes(keys)
+            elif value is not None:
+                if hasattr(parm,'keyframes') and parm.keyframes():parm.deleteAllKeyframes()
+                try:parm.set(value,follow_parm_reference=False)
+                except TypeError:parm.set(value)
+        for node in reversed(tuple(n for n in h.network(root).children() if n not in before)):
+            try:node.destroy()
+            except Exception:pass
+        h._node_cache.clear()
         raise
 
 
@@ -134,17 +154,5 @@ def _sync(root):
 
 def copy_render_settings(root,source_id,target_id):
     """Explicit one-time native parameter copy, retaining destination identity."""
-    source=h.tagged(root,'render_native:'+source_id)
-    target=h.tagged(root,'render_native:'+target_id)
-    with hou.undos.group('Copy shot render settings'):
-        for parm in source.parms():
-            name=parm.name().lower()
-            if any(token in name for token in ('path','picture','filename','productname','camera','resolution','pixelaspect')):
-                continue
-            if parm.parmTemplate().type()==hou.parmTemplateType.String and not parm.menuItems():
-                continue
-            other=target.parm(parm.name())
-            if other is not None and not other.isLocked():
-                other.setFromParm(parm)
-        h.configure_native_settings(target,h.load(root),h.load(root).shot(target_id))
-    h.notify()
+    from . import render_settings
+    return render_settings.copy_render_settings(root,source_id,target_id)

@@ -17,14 +17,25 @@ def beauty_path(shot):return '/Render/Products/Beauty'
 def validate_name(project,shot):
     if any(s.id!=shot.id and name(s).casefold()==name(shot).casefold() for s in project.shots):raise ValueError('This shot name conflicts with another shot USD render path.')
 
+def _set_parm(parm, value):
+    try:parm.set(value, follow_parm_reference=False)
+    except TypeError:parm.set(value)
+
+
 def choose(parm,tokens,labels):
     try:
         items=parm.menuItems()
         for token in tokens:
             match=next((i for i,v in enumerate(items) if v.casefold()==token.casefold()),None)
             if match is not None:
-                value=items[match] if parm.parmTemplate().type()==hou.parmTemplateType.String else match
-                if parm.eval()!=value:parm.set(value)
+                template=parm.parmTemplate()
+                if template.type()==hou.parmTemplateType.String:
+                    value=items[match]
+                elif getattr(template,'menuUseToken',lambda:False)():
+                    value=int(items[match])
+                else:
+                    value=match
+                if parm.eval()!=value:_set_parm(parm,value)
                 return
     except (AttributeError,getattr(hou,'OperationFailed',AttributeError)):pass
     h.set_menu(parm,labels)
@@ -80,17 +91,20 @@ def observe(root):
     for shot in project.shots:
         node=optional(root,'render_native:'+shot.id)
         if node is None:continue
-        fields=json.loads(node.userData(FIELDS) or '{}');picture=raw(node.parm('picture'));prim=raw(node.parm('primpath'))
-        if 'picture' not in fields and picture==project.output(shot):fields['picture']=picture
-        if 'primpath' not in fields and prim in ('/Render/SoulShot/settings',settings_path(shot)):fields['primpath']=prim
+        fields=json.loads(node.userData(FIELDS) or '{}')
+        pic_parm=node.parm('picture');prim_parm=node.parm('primpath')
+        picture=raw(pic_parm) if pic_parm is not None else ''
+        prim=raw(prim_parm) if prim_parm is not None else ''
+        if pic_parm is not None and 'picture' not in fields and picture==project.output(shot):fields['picture']=picture
+        if prim_parm is not None and 'primpath' not in fields and prim in ('/Render/SoulShot/settings',settings_path(shot)):fields['primpath']=prim
         encoded=json.dumps(fields)
         if node.userData(FIELDS)!=encoded:node.setUserData(FIELDS,encoded)
 
-def identity(node,project,shot,fresh=False):
+def identity(node,project,shot,fresh=False,legacy_outputs=()):
     validate_name(project,shot)
     dwab(node)
     owned(node,'primpath',settings_path(shot),fresh,('/Render/SoulShot/settings',))
-    owned(node,'picture',project.output(shot),fresh)
+    owned(node,'picture',project.output(shot),fresh,legacy_outputs)
     owned(node,'renderproductsparentprimpath','/Render/Products',fresh)
     owned(node,'rendervarsparentprimpath','/Render/Vars',fresh)
 
@@ -102,48 +116,72 @@ def product_links(settings,old,new):
     for depth in reversed(range(len(parts))):lines.append('    '*depth+'}')
     return '\n'.join(lines)+'\n'
 
+def _cleanup_created(created):
+    for node in reversed(created):
+        try:node.destroy()
+        except Exception:pass
+    for scope in h._role_scopes.values():
+        roles=scope.get('roles')
+        if roles:
+            for key in [k for k,v in roles.items() if v in created or getattr(v,'destroyed',False)]:
+                roles.pop(key,None)
+    h._node_cache.clear()
+
+
 def ensure_beauty(root,shot,create=False):
     from .graph import optional
     node=optional(root,'beauty_product:'+shot.id);native=h.tagged(root,'render_native:'+shot.id)
     if node is None and not create:return native
-    if node is None:
-        node=h.tag(native.parent().createNode('restructurescenegraph',node_name=h.slug(shot.name)+'_BEAUTY_PRODUCT',run_init_scripts=False),h.load(root),'beauty_product:'+shot.id)
-        node.setInput(0,native);node.setPosition(native.position()+hou.Vector2((0,-1.25)))
-        choose(node.parm('op'),('renameprims','rename'),('Rename Primitives',))
-        node.parm('flatteninput').set(1);node.parm('primoldname').set('@name')
-    parent=native.parm('renderproductsparentprimpath').evalAsString().rstrip('/')
-    for key,value in (('primpattern',parent+'/renderproduct'),('primnewname','Beauty')):
-        if raw(node.parm(key))!=value:node.parm(key).set(value)
-    links=optional(root,'beauty_links:'+shot.id)
-    if links is None:
-        consumers=[(n,i) for n in native.parent().children() if n!=node for i,s in enumerate(n.inputs()) if s==node]
-        links=h.tag(native.parent().createNode('inlineusd',node_name=h.slug(shot.name)+'_LINK_BEAUTY',run_init_scripts=False),h.load(root),'beauty_links:'+shot.id)
-        links.setInput(0,node);links.setPosition(node.position()+hou.Vector2((0,-1.25)))
-        for consumer,index in consumers:consumer.setInput(index,links)
-    if raw(links.parm('usdsource'))!=LAYER_EXPRESSION:links.parm('usdsource').setExpression(LAYER_EXPRESSION,language=hou.exprLanguage.Python)
-    return links
+    created=[]
+    try:
+        if node is None:
+            node=h.tag(h.node_of(native.parent(),('restructurescenegraph',),h.slug(shot.name)+'_BEAUTY_PRODUCT'),h.load(root),'beauty_product:'+shot.id)
+            created.append(node)
+            node.setInput(0,native);node.setPosition(native.position()+hou.Vector2((0,-1.25)))
+            choose(h.parameter(node,('op',)),('renameprims','rename'),('Rename Primitives',))
+            h.parameter(node,('flatteninput',)).set(1)
+            h.parameter(node,('primoldname',)).set('@name')
+        parent_parm=native.parm('renderproductsparentprimpath')
+        parent=(parent_parm.evalAsString().rstrip('/') if parent_parm is not None else '/Render/Products')
+        for key,value in (('primpattern',parent+'/renderproduct'),('primnewname','Beauty')):
+            parm=h.parameter(node,(key,))
+            if raw(parm)!=value:_set_parm(parm,value)
+        links=optional(root,'beauty_links:'+shot.id)
+        if links is None:
+            consumers=[(n,i) for n in native.parent().children() if n!=node for i,s in enumerate(n.inputs()) if s==node]
+            links=h.tag(h.node_of(native.parent(),('inlineusd',),h.slug(shot.name)+'_LINK_BEAUTY'),h.load(root),'beauty_links:'+shot.id)
+            created.append(links)
+            links.setInput(0,node);links.setPosition(node.position()+hou.Vector2((0,-1.25)))
+            for consumer,index in consumers:consumer.setInput(index,links)
+        usd_parm=h.parameter(links,('usdsource',))
+        if raw(usd_parm)!=LAYER_EXPRESSION:usd_parm.setExpression(LAYER_EXPRESSION,language=hou.exprLanguage.Python)
+        return links
+    except Exception:
+        _cleanup_created(created)
+        raise
 
 def crypto_picture(beauty):
     directory,sep,filename=beauty.replace('\\','/').rpartition('/')
     if not filename or filename.lower() in ('ip','md','idisplay'):raise ValueError('Cryptomatte needs a file beauty output.')
     stem=re.sub(r'\.[Ee][Xx][Rr]$','',filename)
-    frame=re.search(r'([._-](?:\$F\d*|%0?\d*d|#+|<frame>|\d+))$',stem)
+    frame=re.search(r'([._-](?:\$(?:\{F\d*\}|F\d*)|%0?\d*d|#+|<frame>|-?\d+))$',stem)
     stem=stem[:frame.start()]+'_crypto'+stem[frame.start():] if frame else stem+'_crypto'
     return (directory+sep if sep else '')+stem+'.exr'
 
 def crypto_output(node):
     root=h.project_root(node);sid=(node.userData(h.ROLE) or '').rsplit(':',1)[-1]
-    return crypto_picture(h.tagged(root,'render_native:'+sid).parm('picture').evalAsString())
+    return crypto_picture(h.parameter(h.tagged(root,'render_native:'+sid),('picture',)).evalAsString())
 
 def crypto(root,shot,node,fresh=False):
     beauty=h.tagged(root,'render_native:'+shot.id)
     legacy=node.parm('renderproducts') is not None and raw(node.parm('renderproducts'))=='%renderproducts(/Render/SoulShot/settings)'
-    choose(node.parm('renderproductmode'),('create','new','createproduct'),('Create Render Product',))
-    if node.parm('rendersettings').getReferencedParm()!=beauty.parm('primpath'):
-        node.parm('rendersettings').set(beauty.parm('primpath'),follow_parm_reference=False)
-    field=node.parm('renderproductpath');isdefault=getattr(field,'isAtDefault',lambda:False)()
+    choose(h.parameter(node,('renderproductmode',)),('create','new','createproduct'),('Create Render Product',))
+    rs_parm=h.parameter(node,('rendersettings',));prim_parm=h.parameter(beauty,('primpath',))
+    if rs_parm.getReferencedParm()!=prim_parm:
+        _set_parm(rs_parm,prim_parm)
+    field=h.parameter(node,('renderproductpath',));isdefault=getattr(field,'isAtDefault',lambda:False)()
     owned(node,'renderproductpath',product_path(shot),fresh or (legacy and isdefault))
-    picture=node.parm('cryptopicture');current=raw(picture);previous=node.userData('soulshot.crypto_expression')
+    picture=h.parameter(node,('cryptopicture',));current=raw(picture);previous=node.userData('soulshot.crypto_expression')
     if fresh or current==previous or current==CRYPTO_EXPRESSION or (legacy and getattr(picture,'isAtDefault',lambda:False)()):
         if current!=CRYPTO_EXPRESSION:picture.setExpression(CRYPTO_EXPRESSION,language=hou.exprLanguage.Python)
         node.setUserData('soulshot.crypto_expression',CRYPTO_EXPRESSION)
@@ -153,11 +191,12 @@ def crypto(root,shot,node,fresh=False):
 def rop(root,shot):
     node=h.tagged(root,'render:'+shot.id);native=h.tagged(root,'render_native:'+shot.id)
     parm=h.parameter(node,('rendersettings','rendersettingsprim'),('Render Settings','Render Settings Prim'))
-    if parm.getReferencedParm()!=native.parm('primpath'):parm.set(native.parm('primpath'),follow_parm_reference=False)
+    prim_parm=h.parameter(native,('primpath',))
+    if parm.getReferencedParm()!=prim_parm:_set_parm(parm,prim_parm)
 
-def link_comp(root,shot,fresh=False):
+def link_comp(root,shot,fresh=False,legacy_project=None):
     from .compositor import synchronize
-    synchronize(root,shot,fresh)
+    synchronize(root,shot,fresh,legacy_project=legacy_project)
 
 
 LAYER_EXPRESSION="__import__('soulshot.render_pipeline',fromlist=['output_layer']).output_layer(hou.pwd(),hou.frame())"
@@ -166,8 +205,10 @@ def layer_text(records):
     """Build a single valid USDA tree even when several records share /Render."""
     tree={}
     for path,kind,fields in records:
+        parts=[p for p in path.split('/') if p]
+        if not parts:continue
         branch=tree
-        for part in filter(None,path.split('/')):
+        for part in parts:
             entry=branch.setdefault(part,{'kind':'','fields':[],'children':{}});branch=entry['children']
         entry['kind']=kind or entry['kind'];entry['fields'].extend(fields)
     lines=['#usda 1.0']
@@ -180,31 +221,54 @@ def layer_text(records):
     emit(tree,0)
     return '\n'.join(lines)+'\n'
 
+def _eval_at(parm,frame):
+    if parm is None:return ''
+    if frame is not None and hasattr(parm,'evalAsStringAtFrame'):
+        return parm.evalAsStringAtFrame(frame)
+    return parm.evalAsString()
+
 def output_layer(node,frame=None):
     from .graph import optional
     from .pipeline import prior_bypass
     root=h.project_root(node);sid=(node.userData(h.ROLE) or '').rsplit(':',1)[-1]
-    shot=h._read(root).shot(sid);native=h.tagged(root,'render_native:'+sid)
-    parent=native.parm('renderproductsparentprimpath').evalAsString().rstrip('/')
+    h._read(root).shot(sid);native=h.tagged(root,'render_native:'+sid)
+    parent_parm=native.parm('renderproductsparentprimpath')
+    parent=(_eval_at(parent_parm,frame) if parent_parm is not None else '/Render/Products').rstrip('/') or '/Render/Products'
     old=parent+'/renderproduct'
     helper=optional(root,'beauty_product:'+sid)
-    beauty=parent+'/'+helper.parm('primnewname').evalAsString() if helper is not None else old
+    new_name=(_eval_at(helper.parm('primnewname'),frame).strip() if helper is not None and helper.parm('primnewname') is not None else '')
+    beauty=(parent+'/'+new_name) if new_name else old
+    beauty_pic=_eval_at(native.parm('picture'),frame)
     records=[]
     if old!=beauty:
-        records.append((native.parm('primpath').evalAsString(),'',['delete rel products = [<'+old+'>]','append rel products = [<'+beauty+'>]']))
+        records.append((_eval_at(native.parm('primpath'),frame) or settings_path(h._read(root).shot(sid)),'',['delete rel products = [<'+old+'>]','append rel products = [<'+beauty+'>]']))
     records.append((beauty,'RenderProduct',[
-        'token productName = '+json.dumps(native.parm('picture').evalAsString()),
+        'token productName = '+json.dumps(beauty_pic),
         'string driver:parameters:OpenEXR:compression = "dwab"',
         'string driver:parameters:husk:OpenEXR:compression = "dwab"']))
     matte=optional(root,'crypto:'+sid)
     if matte is not None and not prior_bypass(matte):
-        path=matte.parm('renderproductpath').evalAsString()
-        picture=matte.parm('cryptopicture')
-        filename=crypto_picture(native.parm('picture').evalAsString()) if raw(picture)==CRYPTO_EXPRESSION else picture.evalAsString()
-        records.append((path,'RenderProduct',[
-            'token productName = '+json.dumps(filename),
-            'string driver:parameters:OpenEXR:compression = "zip"',
-            'string driver:parameters:husk:OpenEXR:compression = "zip"']))
+        p_parm=matte.parm('doprimcrypto');m_parm=matte.parm('domtlcrypto')
+        toggles_on=True
+        if ((p_parm is not None and p_parm.eval() is not None)
+                or (m_parm is not None and m_parm.eval() is not None)):
+            toggles_on=bool((p_parm is not None and p_parm.evalAsInt()) or (m_parm is not None and m_parm.evalAsInt()))
+        if toggles_on:
+            path=_eval_at(matte.parm('renderproductpath'),frame) or product_path(h._read(root).shot(sid))
+            picture=matte.parm('cryptopicture')
+            filename=None
+            if picture is not None and raw(picture)==CRYPTO_EXPRESSION:
+                leaf=beauty_pic.replace('\\','/').rpartition('/')[-1].strip().lower()
+                if leaf and leaf not in ('ip','md','idisplay'):
+                    try:filename=crypto_picture(beauty_pic)
+                    except ValueError:filename=None
+            elif picture is not None:
+                filename=_eval_at(picture,frame)
+            if filename:
+                records.append((path,'RenderProduct',[
+                    'token productName = '+json.dumps(filename),
+                    'string driver:parameters:OpenEXR:compression = "zip"',
+                    'string driver:parameters:husk:OpenEXR:compression = "zip"']))
     return layer_text(records)
 
 def finish_links(root,shot,create=False):
@@ -212,13 +276,19 @@ def finish_links(root,shot,create=False):
     from .graph import optional
     links=optional(root,'beauty_links:'+shot.id)
     output=h.tagged(root,'settings:'+shot.id)
-    if links is None:
-        if not create:return
-        links=h.tag(h.network(root).createNode('inlineusd',node_name=h.slug(shot.name)+'_LINK_OUTPUTS',run_init_scripts=False),h.load(root),'beauty_links:'+shot.id)
-        links.parm('usdsource').setExpression(LAYER_EXPRESSION,language=hou.exprLanguage.Python)
-    elif raw(links.parm('usdsource'))!=LAYER_EXPRESSION:
-        # These are internal generated layers; their job is product linking only.
-        links.parm('usdsource').setExpression(LAYER_EXPRESSION,language=hou.exprLanguage.Python)
+    created=[]
+    try:
+        if links is None:
+            if not create:return
+            links=h.tag(h.node_of(h.network(root),('inlineusd',),h.slug(shot.name)+'_LINK_OUTPUTS'),h.load(root),'beauty_links:'+shot.id)
+            created.append(links)
+            h.parameter(links,('usdsource',)).setExpression(LAYER_EXPRESSION,language=hou.exprLanguage.Python)
+        elif raw(h.parameter(links,('usdsource',)))!=LAYER_EXPRESSION:
+            # These are internal generated layers; their job is product linking only.
+            h.parameter(links,('usdsource',)).setExpression(LAYER_EXPRESSION,language=hou.exprLanguage.Python)
+    except Exception:
+        _cleanup_created(created)
+        raise
     if output.inputs() and output.inputs()[0]==links:return
     source=links.inputs()[0] if links.inputs() else None
     for node in links.parent().children():

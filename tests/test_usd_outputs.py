@@ -15,7 +15,7 @@ class USDTests(FlatGraphTests):
     def test_real_usd_shared_settings_two_products_and_independent_compression(self):
         root=self.create();shot=h.load(root).shots[0];aovs.apply(root,shot.id,{},True,True)
         native=h.tagged(root,'render_native:'+shot.id);native.parm('picture').set('/renders/shot.1001.exr')
-        base=Usd.Stage.CreateInMemory();setting='/Render/Shot_01_A';old='/Render/Products/renderproduct';beauty=rp.beauty_path(shot);crypto=rp.product_path(shot)
+        base=Usd.Stage.CreateInMemory();setting=rp.settings_path(shot);old='/Render/Products/renderproduct';beauty=rp.beauty_path(shot);crypto=rp.product_path(shot)
         settings=UsdRender.Settings.Define(base,setting);p=UsdRender.Product.Define(base,old)
         p.GetPrim().CreateAttribute('driver:parameters:husk:OpenEXR:compression',Sdf.ValueTypeNames.String).Set('zip')
         settings.CreateProductsRel().SetTargets([Sdf.Path(old)])

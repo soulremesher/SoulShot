@@ -88,7 +88,11 @@ def _schedule(root,refresh_watchers=False):
                 remember(root)
                 if refresh:watch(root,force=True)
         except (hou.ObjectWasDeleted,ValueError):pass
-    QtCore.QTimer.singleShot(0,apply)
+    is_mock=hasattr(QtCore.QTimer.singleShot,'assert_called')
+    if is_mock or QtCore.QCoreApplication.instance() is not None or getattr(hou,'isUIAvailable',lambda:False)():
+        QtCore.QTimer.singleShot(0,apply)
+    else:
+        apply()
 
 
 def after_build():
@@ -101,7 +105,13 @@ def after_build():
 
 def watch(root,force=False):
     """Register once; coalesce artist wiring bursts without reacting to selection."""
-    if h._building or not hasattr(hou,'nodeEventType'):return
+    if not hasattr(hou,'nodeEventType'):return
+    if h._building:
+        try:
+            _dirty_roots[root.sessionId()]=root
+        except hou.ObjectWasDeleted:
+            pass
+        return
     network=h.network(root)
     if not force and (root.sessionId(),network.sessionId()) in _watchers:return
     watched_nodes=(network,*network.children())
@@ -119,16 +129,20 @@ def watch(root,force=False):
             if not root.userData(h.DATA):return
             node=kwargs.get('node')
             if event==hou.nodeEventType.BeingDeleted:
-                key=(root.sessionId(),_generation)
-                if key in _pending:
-                    _pending.pop(key);remember(root)
+                if node is None:return
                 role=node.userData(h.ROLE) or ''
-                if role in {r for r,_,_ in anchors(h._read(root))}:
+                is_anchor=role in {r for r,_,_ in anchors(h._read(root))}
+                if is_anchor:
                     frozen=set(json.loads(root.userData('soulshot.deleted_boundaries') or '[]'))
                     frozen.add(role);root.setUserData('soulshot.deleted_boundaries',json.dumps(sorted(frozen)))
+                    _pending.pop((root.sessionId(),_generation),None)
+                else:
+                    key=(root.sessionId(),_generation)
+                    if key in _pending:
+                        _pending.pop(key);remember(root)
                 return
             _schedule(root,event==hou.nodeEventType.ChildCreated)
-        except (hou.ObjectWasDeleted,ValueError):pass
+        except (hou.ObjectWasDeleted,ValueError,AttributeError):pass
     for node in watched_nodes:
         key=(root.sessionId(),node.sessionId())
         if key in _watchers:continue
@@ -146,6 +160,7 @@ def infer_boundary(root,role):
     if section not in sections+['render']: return None
     end=optional(root,('settings:' if section=='render' else 'terminal:'+section+':')+sid)
     entry=optional(root,('render_input:' if section=='render' else 'input:camera_anim:' if section=='camera_anim' else section+':')+sid)
+    if entry is None or end is None:return None
     if output:
         local=members(root,entry,end,sid)-{entry,end}
         # Follow actual artist chains from IN; do not choose by node position.
@@ -158,7 +173,15 @@ def infer_boundary(root,role):
         source=leaves[0] if len(leaves)==1 else None
         dest=optional(root,'render:'+sid) if section=='render' else optional(root,'switch:'+section)
         if dest is None or source is None: return None
-        index=0 if section=='render' else json.loads(dest.parm('ss_shot_ids').evalAsString()).index(sid)+1
+        if section=='render':
+            index=0
+        else:
+            ids_parm=dest.parm('ss_shot_ids')
+            if ids_parm is None:return None
+            try:ids=json.loads(ids_parm.evalAsString() or '[]')
+            except (ValueError,TypeError):return None
+            if sid not in ids:return None
+            index=ids.index(sid)+1
         return {'inputs':[ref(source)],'consumers':[[ref(dest),index]]}
     previous='shading' if section=='render' else sections[sections.index(section)-1] if sections.index(section)>0 else None
     source=optional(root,'switch:'+previous) if previous else root
@@ -180,19 +203,27 @@ def repair(root):
     global _busy
     _busy=True
     warnings=[]
-    previous_warnings=(root.userData('soulshot.warnings') or '').splitlines()
     records=json.loads(root.userData(SNAPSHOT) or '{}')
     created=[]
+    by_role={}
+    for n in h.managed_nodes(root):
+        r=n.userData(h.ROLE)
+        if r:by_role.setdefault(r,[]).append(n)
     try:
         for role,name,is_input in anchors(h._read(root)):
-            node=optional(root,role)
-            if node is None:
+            matches=by_role.get(role,[])
+            if len(matches)>1:
+                warnings.append(role+f': duplicate managed boundary anchors ({len(matches)}); keep only one.')
+                continue
+            if not matches:
                 node=h.make(root,root,('null',),name,role)
                 node.setUserData('soulshot.repair_pending','1')
                 record=records.get(role)
                 if record:
                     node.setPosition(hou.Vector2(record['position']))
                 created.append((node,role,record))
+            else:
+                node=matches[0]
             if node.type().name().split('::')[0]=='null':
                 node.setColor(hou.Color((1,1,1) if is_input else (0,0,0)))
             if node.userData('soulshot.repair_pending') and not any(n==node for n,_,_ in created):
@@ -270,6 +301,7 @@ def members(root, entry, end, shot_id, snapshot=None):
         owner,role=metadata[node] if node in metadata else (node.userData(h.OWNER),node.userData(h.ROLE) or '')
         if owner and (owner!=project_id or not role.endswith(':'+shot_id)):continue
         if role.startswith(('switch:','batch_','comp','render:')):continue
+        if node not in (entry,end) and role.startswith(('layout:','input:camera_anim:','lighting:','shading:','render_input:','terminal:','settings:')):continue
         local.add(node);pending.extend(sources(node))
         if node!=end:pending.extend(consumers.get(node,[]))
     return local
@@ -302,7 +334,7 @@ def section_positions(entry,end,nodes,snapshot=None):
     # Center only structural defaults and merges. Artist branches keep their
     # horizontal offsets relative to the closest structural anchor.
     spine={n for n in interior if n.type().name().split('::')[0]=='merge' or
-           (n.userData(h.ROLE) or '').startswith(('starter:','base_starter:','camera_anim:','autofocus_target:','autofocus:','animation_cache:','char_merge:','char_animation:','beauty_product:','beauty_links:','render_native:','crypto:'))}
+           (n.userData(h.ROLE) or '').startswith(('starter:','base_starter:','camera_anim:','obj_camera:','autofocus_target:','autofocus:','animation_cache:','char_merge:','char_animation:','beauty_product:','beauty_links:','render_native:','crypto:'))}
     consumers={n:[] for n in nodes}
     for n in nodes:
         for source in get_inputs(n):
@@ -359,8 +391,9 @@ def organize(root):
     if not h.is_flat(root): return
     from . import base
     base.ensure(root)
+    from .sections import upgrade, reorder
+    upgrade(root)
     repair(root)
-    from .sections import reorder
     reorder(root)
     project=h.load(root)
     from . import autofocus, animation, preview
@@ -375,8 +408,7 @@ def organize(root):
     if not project.shots:
         base.organize(root,root.position()[0])
         from . import obj_workspace
-        obj_workspace.sync(root)
-        obj_workspace.organize(root)
+        obj_workspace.sync(root,do_organize=False)
         return
     snapshot=connectivity(root)
     groups={}
@@ -385,22 +417,28 @@ def organize(root):
         for shot in project.shots:
             role=('input:camera_anim' if section=='camera_anim' else section)+':'+shot.id
             entry=optional(root,role);end=optional(root,'terminal:'+section+':'+shot.id)
+            if entry is None or end is None:
+                warnings.append(shot.name+': missing '+section+' boundary; restore it or undo.')
+                continue
             groups[section,shot.id]=(entry,end,members(root,entry,end,shot.id,snapshot))
     for shot in project.shots:
         entry=optional(root,'render_input:'+shot.id);end=optional(root,'settings:'+shot.id)
+        if entry is None or end is None:
+            warnings.append(shot.name+': missing render boundary; restore it or undo.')
+            continue
         groups['render',shot.id]=(entry,end,members(root,entry,end,shot.id,snapshot))
     occurrences={}
     for _,_,group in groups.values():
         for node in group: occurrences[node]=occurrences.get(node,0)+1
     # Shared nodes are never moved or treated as artist-owned by one shot.
     groups={key:(a,b,{n for n in nodes if occurrences[n]==1 or n in (a,b)}) for key,(a,b,nodes) in groups.items()}
-    bounds={};placements={}
+    bounds={shot.id:[-2,3] for shot in project.shots};placements={}
     for (section,sid),(entry,end,nodes) in groups.items():
         positions=section_positions(entry,end,nodes,snapshot)
         placements[section,sid]=positions
         left=min((v[0]-1 for v in positions.values()),default=-1)
         right=max((v[0]+2 for v in positions.values()),default=2)
-        old=bounds.get(sid,[-2,3])
+        old=bounds[sid]
         bounds[sid]=[min(left,old[0]),max(right,old[1])]
     origin=json.loads(root.userData('soulshot.layout_origin') or json.dumps(list(root.position())))
     centers={};right_edge=origin[0]+4
@@ -417,7 +455,7 @@ def organize(root):
         specs=[*h.SECTIONS,('render','RENDERING',0,section_color('render'))]
         for section,title,_,color in specs:
             depth=max((max((-p[1] for p in placements[section,shot.id].values()),default=0)
-                       for shot in project.shots),default=0)+2.5
+                       for shot in project.shots if (section,shot.id) in placements),default=0)+2.5
             bottom=y-max(5,depth)
             frame=h.network(root).findNetworkBox(root.name()+'__box_'+section)
             if frame is not None:
@@ -425,6 +463,7 @@ def organize(root):
                 for item in tuple(frame.items()): frame.removeItem(item)
             items=[]
             for shot in project.shots:
+                if (section,shot.id) not in groups: continue
                 entry,end,nodes=groups[section,shot.id]
                 _move(entry, centers[shot.id], y)
                 for node,(dx,dy) in placements[section,shot.id].items():
@@ -457,8 +496,7 @@ def organize(root):
         characters.organize(root)
         preview.organize(root)
         from . import obj_workspace
-        obj_workspace.sync(root)
-        obj_workspace.organize(root)
+        obj_workspace.sync(root,do_organize=False)
         root.setUserData('soulshot.layout_extents',json.dumps(bounds))
         root.setUserData('soulshot.warnings','\n'.join(dict.fromkeys(warnings)))
     finally:

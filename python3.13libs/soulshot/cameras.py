@@ -16,29 +16,63 @@ def validate_source(path):
     return node
 
 
+def _clear_mirrors(owner, shot_id, keep=None):
+    obj = hou.node('/obj')
+    if obj is None:
+        return
+    try:
+        candidates = obj.allSubChildren(recurse_in_locked_nodes=False)
+    except TypeError:
+        candidates = obj.allSubChildren()
+    target_role = 'obj_mirror:' + shot_id
+    for n in candidates:
+        if n == keep:
+            continue
+        if n.userData(h.OWNER) == owner and n.userData(h.ROLE) == target_role:
+            tname = n.type().name().split('::')[0] if hasattr(n, 'type') else ''
+            if tname == 'lopimportcam':
+                try:
+                    n.destroy()
+                except hou.ObjectWasDeleted:
+                    pass
+            else:
+                if n.userData(h.ROLE) is not None:
+                    n.destroyUserData(h.ROLE)
+                if n.userData(h.OWNER) is not None:
+                    n.destroyUserData(h.OWNER)
+
+
 def apply(root,shot):
     """Insert once after the original camera; keep its animation and artist wires."""
     from .graph import optional
     from .pipeline import set_bypass
     native=h.tagged(root,'camera_anim:'+shot.id)
     importer=optional(root,'obj_camera:'+shot.id)
+    owner=h._read(root).id
     if not shot.obj_camera:
         if importer is not None:
             set_bypass(importer,True)
             for name in ('objects','forceobjects'):
                 parm=importer.parm(name)
-                if parm.unexpandedString()!='':parm.set('')
-            shot.camera=native.parm('primpath').evalAsString()
-        obj=hou.node('/obj')
-        if obj is not None:
-            owner=h._read(root).id
-            for n in obj.children():
-                if n.userData(h.OWNER)==owner and n.userData(h.ROLE)=='obj_mirror:'+shot.id:
-                    if n.type().name().split('::')[0]!='lopimportcam':
-                        n.destroyUserData(h.ROLE);n.destroyUserData(h.OWNER)
+                if parm is not None and parm.unexpandedString()!='':parm.set('')
+            prim=native.parm('primpath')
+            if prim is not None:shot.camera=prim.evalAsString()
+        _clear_mirrors(owner,shot.id)
         return
     source=validate_source(shot.obj_camera)
-    expected_name=h.slug(shot.name)
+    if native.parm('primpath') is None:
+        raise ValueError('The shot needs its original LOP Camera node before linking an OBJ camera.')
+    existing_role=source.userData(h.ROLE) if hasattr(source,'userData') else None
+    existing_owner=source.userData(h.OWNER) if hasattr(source,'userData') else None
+    if (isinstance(existing_role,str) and existing_role.startswith('obj_mirror:')
+            and existing_owner==owner and existing_role!='obj_mirror:'+shot.id):
+        raise ValueError('Choose an OBJ camera not already assigned to another shot.')
+    _clear_mirrors(owner,shot.id,keep=source)
+    old_name=source.name()
+    old_data=root.userData(h.DATA)
+    old_role=existing_role if isinstance(existing_role,str) else None
+    old_owner=existing_owner if isinstance(existing_owner,str) else None
+    expected_name=h.slug(shot.name).replace('-','_')
     if source.name()!=expected_name:
         source.setName(expected_name,unique_name=True)
         shot.obj_camera=source.path()
@@ -46,8 +80,6 @@ def apply(root,shot):
         proj.shot(shot.id).obj_camera=source.path()
         h.save(root,proj)
     h.tag(source,h.load(root),'obj_mirror:'+shot.id)
-    if native.parm('primpath') is None:
-        raise ValueError('The shot needs its original LOP Camera node before linking an OBJ camera.')
     created=importer is None
     if created:
         importer=h.tag(h.node_of(native.parent(),('sceneimport::2.0',),h.slug(shot.name)+'_OBJ_CAMERA'),
@@ -77,4 +109,13 @@ def apply(root,shot):
                 for index,upstream in enumerate(node.inputs()):
                     if upstream==importer: node.setInput(index,native)
             importer.destroy()
+            h._node_cache.clear()
+        root.setUserData(h.DATA,old_data)
+        if source.name()!=old_name and hasattr(source,'setName'):
+            try:source.setName(old_name,unique_name=True)
+            except Exception:pass
+        if isinstance(old_role,str):source.setUserData(h.ROLE,old_role)
+        elif isinstance(source.userData(h.ROLE),str):source.destroyUserData(h.ROLE)
+        if isinstance(old_owner,str):source.setUserData(h.OWNER,old_owner)
+        elif isinstance(source.userData(h.OWNER),str):source.destroyUserData(h.OWNER)
         raise

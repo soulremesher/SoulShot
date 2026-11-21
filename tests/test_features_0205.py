@@ -217,7 +217,7 @@ class Features0205Tests(FlatGraphTests):
         
         row2 = panel.table.topLevelItem(2)
         
-        # Clicking column 1 (Frames), column 2 (Render range), column 3 (Duration), or column 5 (Notes)
+        # Clicking column 1 (Frames), column 2 (Render range), column 3 (Duration), or column 5 (Description)
         # must NOT activate row 2
         for non_activating_col in (1, 2, 3, 5):
             panel.row_clicked(row2, non_activating_col)

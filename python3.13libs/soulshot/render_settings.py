@@ -1,23 +1,43 @@
 import hou
 from . import houdini as h
 
+_NON_VALUE_TEMPLATE_NAMES=('Button','Folder','FolderSet','Label','Separator','Data')
+
+
+def _is_non_value(parm):
+    template=parm.parmTemplate()
+    t=template.type() if hasattr(template,'type') else None
+    types=getattr(hou,'parmTemplateType',None)
+    if types is None or t is None:return False
+    return any(t==getattr(types,name,None) for name in _NON_VALUE_TEMPLATE_NAMES if hasattr(types,name))
+
+
 @h.construction
 def copy_render_settings(root,source_id,target_id):
     """Explicit one-time native parameter copy, retaining destination identity."""
-    from .settings_houdini import adopt
+    from . import batch, aovs, preview
+    from .graph import optional
+    from .settings import resolve_shot_settings
+    from .settings_houdini import adopt,transaction
+    tops=optional(root,'topnet')
+    if tops is not None:batch.assert_idle(tops)
     project=adopt(root,[source_id,target_id])
     source=h.tagged(root,'render_native:'+source_id)
     target=h.tagged(root,'render_native:'+target_id)
-    with hou.undos.group('Copy shot render settings'):
+    with hou.undos.group('Copy shot render settings'),transaction(root,[target_id]):
         for parm in source.parms():
             name=parm.name().lower()
             if any(token in name for token in ('path','picture','filename','productname','camera','resolution','pixelaspect')):
                 continue
-            if parm.parmTemplate().type()==hou.parmTemplateType.String and not parm.parmTemplate().menuItems():
+            if _is_non_value(parm):
+                continue
+            template=parm.parmTemplate()
+            if template.type()==hou.parmTemplateType.String and not getattr(template,'menuItems',lambda:())():
                 continue
             other=target.parm(parm.name())
-            if other is not None and not other.isLocked():
-                other.setFromParm(parm)
+            if other is not None and not getattr(other,'isLocked',lambda:False)():
+                try:other.setFromParm(parm)
+                except getattr(hou,'Error',RuntimeError):pass
         target_shot=project.shot(target_id);source_shot=project.shot(source_id)
         eligible={'karma.engine','karma.samples','karma.min_samples','karma.variance_threshold',
                   'karma.denoise','karma.denoiser','crypto.primitives','crypto.materials'}
@@ -26,7 +46,13 @@ def copy_render_settings(root,source_id,target_id):
             if key in source_shot.overrides:target_shot.overrides[key]=source_shot.overrides[key]
             else:target_shot.overrides.pop(key,None)
         h.save(root,project)
-        h.configure_native_settings(target,project,project.shot(target_id))
-        from . import aovs
-        aovs.sync_shot(root,h.load(root).shot(target_id))
+        saved_shot=h.load(root).shot(target_id)
+        h.configure_native_settings(target,project,saved_shot)
+        aovs.sync_shot(root,saved_shot)
+        render=optional(root,'render:'+target_id)
+        if render is not None:
+            renderer=h.parameter(render,('renderer',))
+            value='BRAY_HdKarmaXPU' if resolve_shot_settings(project,saved_shot)['karma']['engine']=='xpu' else 'BRAY_HdKarma'
+            if renderer.evalAsString()!=value:renderer.set(value)
+        preview.ensure(root,saved_shot)
     h.notify()

@@ -1,27 +1,53 @@
 """Characters and Linked Assets pages. File and USD inspection is on demand."""
+import atexit
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from PySide6 import QtCore,QtWidgets
+from shiboken6 import isValid
 from . import houdini as h,characters,dependencies
-from .model import Character
+from .model import Character,shot_sort_key
 import traceback
 from .graph import optional
 from . import ui_style
-_workers=ThreadPoolExecutor(max_workers=1,thread_name_prefix='SoulShotDependencies')
+
+class _WorkerPool:
+    def __init__(self):
+        self._pool=None
+
+    def _ensure(self):
+        if self._pool is None:
+            self._pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='SoulShotDependencies')
+            atexit.register(self.shutdown)
+        return self._pool
+
+    def submit(self,*args,**kwargs):
+        return self._ensure().submit(*args,**kwargs)
+
+    def shutdown(self):
+        if self._pool is not None:
+            self._pool.shutdown(wait=False)
+
+
+_workers=_WorkerPool()
+
 
 def action(layout,label,fn):
     button=QtWidgets.QPushButton(label);button.clicked.connect(lambda checked=False:fn());layout.addWidget(button);return button
 
+
 def report(widget,fn):
     try:return fn()
-    except Exception as exc:QtWidgets.QMessageBox.warning(widget,'Soul Shot',str(exc))
+    except Exception as exc:QtWidgets.QMessageBox.warning(widget,'SoulShot',str(exc))
+
 
 class CharacterDialog(QtWidgets.QDialog):
     def __init__(self,parent,value=None,root=None):
-        super().__init__(parent);self.original=value;self.setWindowTitle('Edit character' if value else 'Add character');self.resize(520,180)
+        super().__init__(parent);self.original=value;self.setWindowTitle('Edit Character' if value else 'Add Character');self.resize(520,220)
         ui_style.install(self)
-        layout=QtWidgets.QVBoxLayout(self);layout.setContentsMargins(20,20,20,20);layout.setSpacing(12)
-        form=QtWidgets.QFormLayout();layout.addLayout(form)
+        from .ui import dialog_heading,DisclosureSection
+        layout=ui_style.dialog_layout(self)
+        dialog_heading(layout,'Edit Character' if value else 'Add Character','Configure the USD character asset, optional rig, and shot assignments.')
+        form=QtWidgets.QFormLayout();ui_style.configure_form(form);layout.addLayout(form)
         self.name=QtWidgets.QLineEdit(value.name if value else '');self.path=QtWidgets.QLineEdit(value.path if value else '')
         self.path.setPlaceholderText('Path to character USD file');form.addRow('Name',self.name)
         path_row=QtWidgets.QHBoxLayout();path_row.setContentsMargins(0,0,0,0);path_row.addWidget(self.path,1)
@@ -35,16 +61,18 @@ class CharacterDialog(QtWidgets.QDialog):
         self.rig_browse.clicked.connect(lambda checked=False:report(self,lambda:self.browse(rig=True)))
         rig_row.addWidget(self.rig_browse);form.addRow('Rig',rig_row)
         ui_style.browse_button(self.rig_browse)
-        hint=QtWidgets.QLabel('Use an asset with a default prim. Animation layers should target the character namespace shown in the registry tooltip.');hint.setWordWrap(True);layout.addWidget(hint)
+        hint=QtWidgets.QLabel('Use an asset with a default prim. Animation layers should target the character namespace shown in the registry tooltip.')
+        hint.setWordWrap(True);hint.setProperty('soulshotText','secondary');layout.addWidget(hint)
         self.inclusions=None
         if root is not None:
-            group=QtWidgets.QGroupBox('Include in Shots');gl=QtWidgets.QVBoxLayout(group)
+            section=DisclosureSection('Include in Shots')
             self.inclusions=QtWidgets.QTreeWidget();self.inclusions.setHeaderHidden(True);self.inclusions.setRootIsDecorated(False)
-            for shot in h.load(root).shots:
+            self.inclusions.setAlternatingRowColors(True);self.inclusions.setUniformRowHeights(True)
+            for shot in sorted(h.load(root).shots,key=shot_sort_key):
                 item=QtWidgets.QTreeWidgetItem([shot.name]);item.setData(0,QtCore.Qt.ItemDataRole.UserRole,shot.id)
                 item.setCheckState(0,QtCore.Qt.CheckState.Checked if value and value.id in shot.characters else QtCore.Qt.CheckState.Unchecked)
                 self.inclusions.addTopLevelItem(item)
-            gl.addWidget(self.inclusions);layout.addWidget(group);self.resize(520,420)
+            section.fields.addWidget(self.inclusions);layout.addWidget(section,1);self.resize(520,460)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(lambda:report(self,self.check));buttons.rejected.connect(self.reject);layout.addWidget(buttons)
         ui_style.dialog_buttons(buttons)
@@ -62,12 +90,14 @@ class CharacterDialog(QtWidgets.QDialog):
         picker.setFileMode(QtWidgets.QFileDialog.FileMode.ExistingFile)
         picker.setNameFilter('Houdini geometry (*.bgeo *.bgeo.sc *.geo *.geo.sc);;All files (*)' if rig else 'USD files (*.usd *.usda *.usdc *.usdz);;All files (*)')
         picker.setAcceptMode(QtWidgets.QFileDialog.AcceptMode.AcceptOpen)
-        if picker.exec() and picker.selectedFiles():
-            field.setText(preserve_alias(picker.selectedFiles()[0],original))
+        with ui_style.modal(picker):
+            if picker.exec() and picker.selectedFiles():
+                field.setText(preserve_alias(picker.selectedFiles()[0],original))
 
     def value(self):
         return replace(self.original,name=self.name.text().strip(),path=self.path.text(),rig_path=self.rig_path.text()) if self.original else Character(self.name.text().strip(),self.path.text(),rig_path=self.rig_path.text())
     def check(self):self.value().validate();self.accept()
+
 
 class CharactersPage(QtWidgets.QWidget):
     def __init__(self,panel):
@@ -75,10 +105,19 @@ class CharactersPage(QtWidgets.QWidget):
         layout=QtWidgets.QVBoxLayout(self);layout.setContentsMargins(8,10,8,8);layout.setSpacing(10)
         title=QtWidgets.QLabel('Characters');ui_style.heading(title);layout.addWidget(title)
         self.registry=QtWidgets.QTreeWidget();self.registry.setHeaderLabels(['Character','USD Character','Rig']);self.registry.setRootIsDecorated(False);self.registry.setMinimumHeight(110);layout.addWidget(self.registry,1)
+        header=self.registry.header()
+        header.setSectionResizeMode(0,QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1,QtWidgets.QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2,QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.empty_label=QtWidgets.QLabel('No characters registered yet.')
+        self.empty_label.setProperty('soulshotText','secondary');self.empty_label.setWordWrap(True)
+        layout.addWidget(self.empty_label)
         row=QtWidgets.QHBoxLayout();layout.addLayout(row)
-        action(row,'Add',lambda:report(self,self.add))
+        self.add_button=action(row,'Add',lambda:report(self,self.add))
+        ui_style.primary(self.add_button)
         self.edit_button=action(row,'Edit',lambda:report(self,self.edit))
         self.remove_button=action(row,'Remove',lambda:report(self,self.remove))
+        ui_style.danger(self.remove_button)
         self.registry.itemSelectionChanged.connect(self.selection_state)
         self.registry.setAlternatingRowColors(True)
         self.registry.setUniformRowHeights(True)
@@ -87,6 +126,7 @@ class CharactersPage(QtWidgets.QWidget):
     def selection_state(self):
         enabled=bool(self.registry.selectedItems())
         self.edit_button.setEnabled(enabled);self.remove_button.setEnabled(enabled)
+        self.empty_label.setVisible(self.registry.topLevelItemCount()==0)
     def root(self):return self.panel.root()
     def selected(self):
         item=self.registry.currentItem();return item.data(0,QtCore.Qt.ItemDataRole.UserRole) if item else None
@@ -132,17 +172,23 @@ class CharactersPage(QtWidgets.QWidget):
     def edit(self):
         cid=self.selected()
         if not cid:return
-        c=next(c for c in h.load(self.root()).characters if c.id==cid);source=optional(self.root(),characters.source_role(cid))
+        c=next((c for c in h.load(self.root()).characters if c.id==cid),None)
+        if c is None:
+            self.refresh()
+            raise ValueError('The selected character no longer exists in this scene.')
+        source=optional(self.root(),characters.source_role(cid))
         path=characters.file_parm(source).unexpandedString() if source is not None else c.path
         with ui_style.modal(CharacterDialog(self,replace(c,path=path),self.root())) as dialog:
             if dialog.exec():self.save_dialog(dialog)
     def remove(self):
         cid=self.selected()
         if not cid:return
-        answer=QtWidgets.QMessageBox.question(self,'Remove character?','Remove this character from the registry and all shots? Existing nodes and animation paths will be kept bypassed.',QtWidgets.QMessageBox.StandardButton.Yes|QtWidgets.QMessageBox.StandardButton.Cancel,QtWidgets.QMessageBox.StandardButton.Cancel)
+        answer=QtWidgets.QMessageBox.question(self,'Remove Character?','Remove this character from the registry and all shots? Existing nodes and animation paths will be kept bypassed.',QtWidgets.QMessageBox.StandardButton.Yes|QtWidgets.QMessageBox.StandardButton.Cancel,QtWidgets.QMessageBox.StandardButton.Cancel)
         if answer==QtWidgets.QMessageBox.StandardButton.Yes:characters.remove(self.root(),cid);self.refresh()
 
+
 class DependencySignals(QtCore.QObject):done=QtCore.Signal(int,object,object)
+
 
 class AssetFixDialog(QtWidgets.QDialog):
     """Full dependency details live here, not in the narrow sidebar."""
@@ -150,7 +196,9 @@ class AssetFixDialog(QtWidgets.QDialog):
         super().__init__(parent);self.rows=list(rows);self.paths=[];self.changed=False
         ui_style.install(self)
         self.setWindowTitle('Fix Linked Assets');self.resize(1100,560)
-        layout=QtWidgets.QVBoxLayout(self)
+        from .ui import dialog_heading
+        layout=ui_style.dialog_layout(self)
+        dialog_heading(layout,'Fix Linked Assets','Review detected external dependencies and update editable asset paths.')
         self.table=QtWidgets.QTableWidget(len(self.rows),6)
         self.table.setHorizontalHeaderLabels(['Asset','Original path','Resolved path','Availability','Used by','Source'])
         self.table.setAlternatingRowColors(True)
@@ -181,14 +229,24 @@ class AssetFixDialog(QtWidgets.QDialog):
         if changes:dependencies.apply(changes);self.changed=True
         self.accept()
     def replace_prefix(self):
-        dialog=QtWidgets.QDialog(self);dialog.setWindowTitle('Preview path prefix replacement');dialog.resize(720,440)
+        dialog=QtWidgets.QDialog(self);dialog.setWindowTitle('Preview Path Prefix Replacement');dialog.resize(720,440)
         ui_style.install(dialog)
-        layout=QtWidgets.QVBoxLayout(dialog);form=QtWidgets.QFormLayout();layout.addLayout(form)
+        from .ui import dialog_heading
+        layout=ui_style.dialog_layout(dialog)
+        dialog_heading(layout,'Replace Path Prefix','Preview and apply a path prefix substitution across editable asset links.')
+        form=QtWidgets.QFormLayout();ui_style.configure_form(form);layout.addLayout(form)
         old=QtWidgets.QLineEdit();new=QtWidgets.QLineEdit();form.addRow('Replace prefix',old);form.addRow('With',new)
         table=QtWidgets.QTableWidget(0,3);table.setHorizontalHeaderLabels(['Original','Replacement','Parameter'])
+        table.setAlternatingRowColors(True)
+        table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        table.horizontalHeader().setSectionResizeMode(0,QtWidgets.QHeaderView.ResizeMode.Stretch)
+        table.horizontalHeader().setSectionResizeMode(1,QtWidgets.QHeaderView.ResizeMode.Stretch)
+        table.horizontalHeader().setSectionResizeMode(2,QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers);layout.addWidget(table,1)
         selected={i.row() for i in self.table.selectionModel().selectedRows()};plan=[]
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Apply|QtWidgets.QDialogButtonBox.StandardButton.Cancel);layout.addWidget(buttons)
+        ui_style.dialog_buttons(buttons)
+        apply_btn=buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Apply)
         def update():
             plan[:]=[(i,new.text()+path.text()[len(old.text()):]) for i,(row,path) in enumerate(zip(self.rows,self.paths))
                      if old.text() and row.editable and (not selected or i in selected) and path.text().startswith(old.text())]
@@ -196,13 +254,16 @@ class AssetFixDialog(QtWidgets.QDialog):
             for index,(i,value) in enumerate(plan):
                 for col,text in enumerate((self.paths[i].text(),value,self.rows[i].source)):
                     table.setItem(index,col,QtWidgets.QTableWidgetItem(text))
-            buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Apply).setEnabled(bool(plan))
+            apply_btn.setEnabled(bool(plan))
         def apply():
+            if not plan:return
             for i,value in plan:self.paths[i].setText(value)
             dialog.accept()
         old.textChanged.connect(update);new.textChanged.connect(update)
-        buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Apply).clicked.connect(apply)
+        old.returnPressed.connect(apply);new.returnPressed.connect(apply)
+        apply_btn.clicked.connect(apply)
         buttons.rejected.connect(dialog.reject)
+        old.setFocus()
         with ui_style.modal(dialog):update();dialog.exec()
 
 
@@ -235,7 +296,7 @@ class LinkedAssetsPage(QtWidgets.QWidget):
         collected=[];iterator=dependencies.collect_iter(lambda:self._closed[0] or generation!=self.generation)
         self._iterator=iterator
         def chunk():
-            if self._closed[0] or generation!=self.generation:return
+            if not isValid(self) or self._closed[0] or generation!=self.generation:return
             timer=QtCore.QElapsedTimer();timer.start()
             try:
                 while timer.elapsed()<8:
@@ -257,11 +318,12 @@ class LinkedAssetsPage(QtWidgets.QWidget):
                 try:rows,warnings=task.result()
                 except Exception as exc:
                     traceback.print_exc();rows,warnings=snapshot,[str(exc)]
-                self.signals.done.emit(generation,rows,warnings)
+                if isValid(self) and isValid(self.signals):
+                    self.signals.done.emit(generation,rows,warnings)
             except RuntimeError:pass
         future.add_done_callback(completed)
     def finish(self,generation,rows,warnings):
-        if generation!=self.generation:return
+        if not isValid(self) or generation!=self.generation:return
         self.rows=list(rows);self.display()
         missing=sum(r.status.startswith('Missing') or r.status=='Unresolved' for r in self.rows)
         self.message.setPlainText(f'{len(self.rows)} absolute asset links; {missing} missing/unresolved.'+('\n\n'+'\n\n'.join(warnings) if warnings else ''))

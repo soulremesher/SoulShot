@@ -17,9 +17,19 @@ def link(node,source,fresh=False,legacy=()):
     previous=node.userData(SOURCE)
     target=source.path()
     referenced=parm.getReferencedParm()
-    if (fresh or referenced==source or (previous and referenced.path()==previous)
+    ref_node=referenced.node() if hasattr(referenced,'node') else None
+    src_node=source.node() if hasattr(source,'node') else None
+    same_legacy=(ref_node is not None and src_node is not None
+                 and ref_node!=src_node
+                 and ref_node.userData(h.OWNER)==src_node.userData(h.OWNER)
+                 and ref_node.userData('soulshot.legacy_role')==src_node.userData(h.ROLE)
+                 and referenced.name()==source.name())
+    if (fresh or referenced==source or same_legacy
+            or (previous and referenced.path()==previous)
             or raw(parm) in legacy):
-        if referenced!=source:parm.set(source,follow_parm_reference=False)
+        if referenced!=source:
+            try:parm.set(source,follow_parm_reference=False)
+            except TypeError:parm.set(source)
         if previous!=target:node.setUserData(SOURCE,target)
         return True
     return False
@@ -35,7 +45,7 @@ def optional_control(node,names=(),labels=(),inventory=None):
     if isinstance(inventory,dict):
         by_name=inventory;parms=tuple(inventory.values())
     else:
-        parms=tuple(node.parms()) if inventory is None else inventory
+        parms=tuple(node.parms()) if inventory is None else tuple(inventory)
         by_name={parm.name():parm for parm in parms}
     for name in names:
         if name in by_name:return by_name[name]
@@ -59,7 +69,9 @@ def sequence(node,shot):
         parm=optional_control(node,names,labels,inventory)
         if parm is None:missing.append(labels[0]);continue
         try:
-            if parm.eval()!=value:parm.set(value)
+            if parm.eval()!=value:
+                try:parm.set(value,follow_parm_reference=False)
+                except TypeError:parm.set(value)
         except getattr(hou,'Error',RuntimeError) as exc:
             missing.append(labels[0]+' ('+str(exc)+')')
     message=('Optional File COP timing controls unavailable: '+', '.join(missing)) if missing else ''
@@ -69,25 +81,32 @@ def sequence(node,shot):
 
 
 @h.role_scoped
-def synchronize(root,shot,fresh=False):
+def synchronize(root,shot,fresh=False,legacy_project=None):
     from . import render_pipeline as rp
     from .pipeline import prior_bypass,set_bypass
     project=h._read(root)
+    legacy_shot=legacy_project.find_shot(shot.id) if legacy_project is not None else None
     beauty=optional(root,'comp_input:'+shot.id)
     if beauty is None:return
     native=h.tagged(root,'render_native:'+shot.id)
-    if link(beauty,native.parm('picture'),fresh,(project.output(shot),)):
+    beauty_picture=h.parameter(native,('picture',))
+    legacy_renders=[project.output(shot)]
+    if legacy_project is not None and legacy_shot is not None:
+        legacy_renders.append(legacy_project.output(legacy_shot))
+    if link(beauty,beauty_picture,fresh,tuple(legacy_renders)):
         sequence(beauty,shot)
     output=optional(root,'comp_output:'+shot.id)
     if output is not None:
         rp.dwab(output,('vm_image_exr_compression','image_exr_compression'))
         parm=h.parameter(output,('picture','filename','outputfile'),('Output Picture','Output File','File Name'))
-        rp.owned(output,parm.name(),project.output(shot,'comp'),fresh,
-                 (project.output(shot,'comp'),))
+        legacy_comps=[project.output(shot,'comp')]
+        if legacy_project is not None and legacy_shot is not None:
+            legacy_comps.append(legacy_project.output(legacy_shot,'comp'))
+        rp.owned(output,parm.name(),project.output(shot,'comp'),fresh,tuple(legacy_comps))
         h.set_range(output,*shot.render_range)
     crypto=optional(root,'crypto:'+shot.id)
     enabled=(crypto is not None and not prior_bypass(crypto) and
-             any(crypto.parm(key).evalAsInt() for key in ('doprimcrypto','domtlcrypto')))
+             any((p is not None and p.evalAsInt()) for p in (crypto.parm('doprimcrypto'),crypto.parm('domtlcrypto'))))
     reader=optional(root,'comp_crypto_input:'+shot.id)
     selector=optional(root,'comp_crypto:'+shot.id)
     created=[]
@@ -98,7 +117,9 @@ def synchronize(root,shot,fresh=False):
             reader.setPosition(beauty.position()+hou.Vector2((4,0)))
             # IDs must remain untransformed and at the file's natural precision.
             linear=optional_control(reader,('linearize',),('Linearize Non-linear Images',))
-            if linear is not None:linear.set(0)
+            if linear is not None:
+                try:linear.set(0,follow_parm_reference=False)
+                except TypeError:linear.set(0)
             depth=optional_control(reader,labels=('File Raster Depth','Raster Depth'))
             if depth is not None:
                 try:rp.choose(depth,('natural','file'),('Natural Depth','Use File Depth'))
@@ -111,10 +132,23 @@ def synchronize(root,shot,fresh=False):
             selector.setPosition(reader.position()+hou.Vector2((0,-2)))
             selector.setComment('Select objects/materials here. Matte output is alpha; beauty processing is preserved.')
         if reader is not None:
-            if enabled and link(reader,crypto.parm('cryptopicture'),reader in created):sequence(reader,shot)
+            if enabled and crypto is not None:
+                crypto_pic=h.parameter(crypto,('cryptopicture',))
+                legacy_cryptos=[]
+                for old_beauty in legacy_renders:
+                    try:legacy_cryptos.append(rp.crypto_picture(old_beauty))
+                    except ValueError:pass
+                if link(reader,crypto_pic,reader in created,tuple(legacy_cryptos)):sequence(reader,shot)
             set_bypass(reader,not enabled)
         if selector is not None:set_bypass(selector,not enabled)
     except Exception:
-        for node in reversed(created):node.destroy()
+        for node in reversed(created):
+            try:node.destroy()
+            except Exception:pass
+        for scope in h._role_scopes.values():
+            roles=scope.get('roles')
+            if roles:
+                for key in [k for k,v in roles.items() if v in created or getattr(v,'destroyed',False)]:
+                    roles.pop(key,None)
         h._node_cache.clear()
         raise

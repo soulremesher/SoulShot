@@ -33,6 +33,7 @@ def defaults(root, shot, section):
            'shading':(('materiallibrary','MATERIALS'),('materiallinker','ASSIGN_MATERIALS')),
            'lighting':(('light','SPOT_LIGHT'),('light','AREA_LIGHT'),('light','POINT_LIGHT'))}
     output=optional(root,'inherit:'+section+':local:'+shot.id) or h.tagged(root,'terminal:'+section+':'+shot.id)
+    owner=h._read(root).id
     created=[]
     previous=output.inputs()[0] if output.inputs() else None
     original=previous
@@ -41,7 +42,7 @@ def defaults(root, shot, section):
     try:
         for index,(kind,label) in enumerate(specs.get(section,())):
             role='starter:'+section+':'+label+':'+shot.id
-            if optional(root,role) is not None: continue
+            if any(n.userData(h.OWNER)==owner and n.userData(h.ROLE)==role for n in h.managed_nodes(root)): continue
             node=h.make(root,root,(kind,),slug(shot.name)+'_'+label,role,previous)
             created.append(node)
             configure_starter(node,kind,label)
@@ -53,7 +54,10 @@ def defaults(root, shot, section):
             output.setPosition(previous.position()+hou.Vector2((0,-2)))
     except Exception:
         output.setInput(0,original)
-        for node in reversed(created): node.destroy()
+        for node in reversed(created):
+            try: node.destroy()
+            except hou.ObjectWasDeleted: pass
+        h._node_cache.clear()
         raise
     return created
 
@@ -88,12 +92,17 @@ def reorder(root):
             else:
                 raise ValueError('Cyclic section boundary: '+entry.path())
     previous=graph._busy;graph._busy=True
+    prev_order=root.userData('soulshot.flow_order')
     try:
         for node,index in plan: node.setInput(index,None)
         for (node,index),(_,source) in plan.items(): node.setInput(index,source)
-        root.setUserData('soulshot.flow_order','2')
         graph.remember(root)
+        root.setUserData('soulshot.flow_order','2')
     except Exception:
+        if prev_order is None:
+            if root.userData('soulshot.flow_order') is not None: root.destroyUserData('soulshot.flow_order')
+        else:
+            root.setUserData('soulshot.flow_order',prev_order)
         for node,index in plan: node.setInput(index,None)
         for (node,index),(source,_) in plan.items(): node.setInput(index,source)
         raise
@@ -128,5 +137,8 @@ def upgrade(root):
         root.setUserData('soulshot.shading_version','1')
     except Exception:
         for node,index in consumers: node.setInput(index,layout)
-        for node in set(h.network(root).children())-before: node.destroy()
+        for node in set(h.network(root).children())-before:
+            try: node.destroy()
+            except hou.ObjectWasDeleted: pass
+        h._node_cache.clear()
         raise

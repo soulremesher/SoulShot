@@ -15,8 +15,12 @@ def parse(text):
             if value == '_separator_':
                 entries.append(None)
                 continue
-            width, height, aspect = value.split()
-            width, height, aspect = int(width), int(height), float(aspect)
+            parts = value.split()
+            if len(parts) == 2:
+                parts.append('1.0')
+            elif len(parts) != 3:
+                continue
+            width, height, aspect = int(parts[0]), int(parts[1]), float(parts[2])
             if width > 0 and height > 0 and math.isfinite(aspect) and aspect > 0:
                 entries.append((label, width, height, aspect))
         except (ValueError, TypeError):
@@ -31,5 +35,5 @@ def installed():
     path=Path(hou.findFile('FBres'))
     stat=path.stat();signature=(str(path),stat.st_mtime_ns,stat.st_size)
     if _installed_cache is None or _installed_cache[0]!=signature:
-        _installed_cache=(signature,tuple(parse(path.read_text(encoding='utf-8-sig'))))
+        _installed_cache=(signature,tuple(parse(path.read_text(encoding='utf-8-sig',errors='replace'))))
     return list(_installed_cache[1])

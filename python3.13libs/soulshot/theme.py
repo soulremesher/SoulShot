@@ -60,31 +60,34 @@ def sync_project(root):
     """Refresh only managed frame/label colors; never move or recook a node."""
     import hou
     from . import houdini as h
-    network = h.network(root)
-    prefix = root.name() + '__' if h.is_flat(root) else ''
-    names = {
-        **{'box_' + key: key for key in _RESOURCES},
-        'box_base_layout': 'layout',
-        'box_base_shading': 'shading',
-        'box_base_lighting': 'lighting',
-        'box_characters': 'camera_anim',
-        'box_preview': 'preview'
-    }
-    for name, key in names.items():
-        frame = network.findNetworkBox(prefix + name)
-        if frame is not None:
-            frame.setColor(hou.Color(frame_color(key)))
-        label = network.findStickyNote(prefix + name + '__label')
-        if label is not None:
-            label.setTextColor(hou.Color(frame_color(key)))
-    name = root.userData('soulshot.obj_box')
-    obj = hou.node('/obj') if hou.node else None
-    if name and obj is not None:
-        frame = obj.findNetworkBox(name)
-        if frame is not None:
-            frame.setColor(hou.Color(frame_color('camera_anim')))
-    extras_name = root.userData('soulshot.obj_extras_box')
-    if extras_name and obj is not None:
-        frame_extras = obj.findNetworkBox(extras_name)
-        if frame_extras is not None:
-            frame_extras.setColor(hou.Color(frame_color('extras')))
+    try:
+        network = h.network(root)
+        prefix = root.name() + '__' if h.is_flat(root) else ''
+        names = {
+            **{'box_' + key: key for key in _RESOURCES},
+            'box_base_layout': 'layout',
+            'box_base_shading': 'shading',
+            'box_base_lighting': 'lighting',
+            'box_characters': 'camera_anim',
+            'box_preview': 'preview'
+        }
+        for name, key in names.items():
+            frame = network.findNetworkBox(prefix + name)
+            if frame is not None:
+                frame.setColor(hou.Color(frame_color(key)))
+            label = network.findStickyNote(prefix + name + '__label')
+            if label is not None:
+                label.setTextColor(hou.Color(frame_color(key)))
+        name = root.userData('soulshot.obj_box')
+        obj = hou.node('/obj') if hou.node else None
+        if name and obj is not None:
+            frame = obj.findNetworkBox(name)
+            if frame is not None:
+                frame.setColor(hou.Color(frame_color('camera_anim')))
+        extras_name = root.userData('soulshot.obj_extras_box')
+        if extras_name and obj is not None:
+            frame_extras = obj.findNetworkBox(extras_name)
+            if frame_extras is not None:
+                frame_extras.setColor(hou.Color(frame_color('extras')))
+    except getattr(hou, 'ObjectWasDeleted', RuntimeError):
+        return

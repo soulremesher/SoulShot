@@ -485,7 +485,7 @@ class FlatGraphTests(unittest.TestCase):
         h.update_shot(root,replace(original,name='Opening'))
         updated=h.load(root).shots[0]
         self.assertEqual(updated.id,original.id)
-        self.assertEqual(updated.key,original.key)
+        self.assertEqual(updated.key,'Opening')
         self.assertEqual(updated.camera,'/cameras/Opening')
         for role in ('render','settings','comp','render_native','camera_anim'):
             self.assertTrue(h.tagged(root,role+':'+updated.id).name().startswith('Opening'))
@@ -529,7 +529,8 @@ class FlatGraphTests(unittest.TestCase):
         old_key=h.load(root).shot(inserted.id).key
         h.update_shot(root,replace(h.load(root).shot(inserted.id),name='Shot_03_A'))
         self.assertEqual([s.id for s in h.load(root).shots],[first.id,second.id,inserted.id])
-        self.assertEqual(h.load(root).shot(inserted.id).key,old_key)
+        self.assertEqual(h.load(root).shot(inserted.id).key,'Shot_03_A')
+        self.assertNotEqual(h.load(root).shot(inserted.id).key,old_key)
         self.assertEqual(h.load(root).shot(inserted.id).description,'Keep these notes')
         self.assertIs(end.inputs()[0],artist)
         self.assertEqual(artist.parm('artist_value').value,27)

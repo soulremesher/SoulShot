@@ -17,14 +17,31 @@ def is_camera_node(n):
         return False
     t = getattr(n, 'type', lambda: None)()
     tname = t.name().split('::')[0] if t and hasattr(t, 'name') else ''
-    if not tname or tname == 'lopimportcam':
+    if not tname or 'lopimport' in tname.lower():
+        return False
+    cam_cat = getattr(hou, 'objNodeTypeCategory', lambda: None)()
+    if cam_cat is not None and hasattr(t, 'category') and t.category() != cam_cat:
         return False
     if tname == 'cam':
         return True
-    cam_cat = getattr(hou, 'objNodeTypeCategory', lambda: None)()
-    if cam_cat is not None and hasattr(t, 'category') and t.category() == cam_cat:
-        if tname == 'cam':
-            return True
+    if tname in ('geo', 'null', 'subnet', 'lopnet', 'ropnet', 'copnet', 'topnet', 'fetch', 'merge', 'switch'):
+        return False
+    if hasattr(n, 'params') and isinstance(n.params, dict) and ('focal' not in n.params or 'aperture' not in n.params):
+        return False
+    parm_fn = getattr(n, 'parm', None)
+    return parm_fn is not None and parm_fn('focal') is not None and parm_fn('aperture') is not None
+
+
+def _remove_mirror_node(node):
+    t = getattr(node, 'type', lambda: None)()
+    tname = t.name().split('::')[0] if t and hasattr(t, 'name') else ''
+    if tname == 'lopimportcam':
+        node.destroy()
+        return True
+    if getattr(node, 'userData', lambda k: None)(h.ROLE) is not None:
+        node.destroyUserData(h.ROLE)
+    if getattr(node, 'userData', lambda k: None)(h.OWNER) is not None:
+        node.destroyUserData(h.OWNER)
     return False
 
 
@@ -41,19 +58,24 @@ def find_obj_camera(root, shot, children=None):
             return cam
 
     # 2. Check if there is an importer in Solaris (sceneimport) referencing an OBJ camera
+    cleared_importer = False
     try:
-        from . import graph
+        from . import graph, pipeline
         importer = graph.optional(root, 'obj_camera:' + shot.id)
         if importer is not None:
+            found_any = False
             for parm_name in ('objects', 'forceobjects'):
                 p = getattr(importer, 'parm', lambda name: None)(parm_name)
                 if p is not None:
                     src_path = p.evalAsString().strip() if hasattr(p, 'evalAsString') else ''
                     if src_path:
+                        found_any = True
                         first_path = src_path.split()[0]
                         cam = getattr(hou, 'node', lambda p: None)(first_path)
                         if is_camera_node(cam):
                             return cam
+            if not found_any and pipeline.prior_bypass(importer):
+                cleared_importer = True
     except Exception:
         pass
 
@@ -68,13 +90,17 @@ def find_obj_camera(root, shot, children=None):
             if is_camera_node(n):
                 return n
 
-    # 4. Search /obj for a cam node matching shot name
-    expected_slug = slug(shot.name).lower()
-    candidate_names = {expected_slug, 'cam_' + expected_slug, expected_slug + '_cam'}
-    for n in children:
-        cname = getattr(n, 'name', lambda: '')().lower()
-        if cname in candidate_names:
-            if is_camera_node(n):
+    # 4. Search /obj for a cam node matching shot name (skip if explicitly cleared)
+    if not cleared_importer:
+        expected_slug = slug(shot.name).lower()
+        candidate_names = {expected_slug, 'cam_' + expected_slug, expected_slug + '_cam'}
+        for n in children:
+            n_owner = getattr(n, 'userData', lambda k: None)(h.OWNER)
+            n_role = getattr(n, 'userData', lambda k: None)(h.ROLE) or ''
+            if n_owner == owner and n_role.startswith('obj_mirror:') and n_role != mirror_role:
+                continue
+            cname = getattr(n, 'name', lambda: '')().lower()
+            if cname in candidate_names and is_camera_node(n):
                 return n
 
     return None
@@ -104,6 +130,7 @@ def sync_rigs(project, shot, animation, warnings):
                 # If a char is removed, just bypass the added file node for that char, don't delete it
                 if hasattr(node, 'bypass') and hasattr(node, 'isBypassed') and not node.isBypassed():
                     node.bypass(True)
+                    node.setUserData('soulshot.rig_detached', '1')
             continue
 
         created = False
@@ -130,7 +157,10 @@ def sync_rigs(project, shot, animation, warnings):
                 continue
             else:
                 if hasattr(node, 'bypass') and hasattr(node, 'isBypassed') and node.isBypassed():
-                    node.bypass(False)
+                    if node.userData('soulshot.rig_detached') == '1':
+                        node.bypass(False)
+                if node.userData('soulshot.rig_detached') is not None:
+                    node.destroyUserData('soulshot.rig_detached')
                 parm = node.parm('file')
                 raw = parm.unexpandedString()
                 if raw != character.rig_path:
@@ -156,6 +186,7 @@ def sync_rigs(project, shot, animation, warnings):
         if len(parts) >= 2 and parts[1] not in project_char_ids:
             if hasattr(node, 'bypass') and hasattr(node, 'isBypassed') and not node.isBypassed():
                 node.bypass(True)
+                node.setUserData('soulshot.rig_detached', '1')
 
 
 def camera_for_shot(root, shot_id):
@@ -188,7 +219,7 @@ def camera_for_shot(root, shot_id):
     return node
 
 
-def sync(root):
+def sync(root, apply_visibility=True, do_organize=True):
     obj = getattr(hou, 'node', lambda p: None)('/obj')
     if obj is None:
         return  # Standalone graph tests have no Object context.
@@ -204,11 +235,12 @@ def sync(root):
     for node in nodes:
         role = node.userData(h.ROLE) or ''
         if role.startswith('obj_mirror:') and role.split(':')[-1] not in ids:
-            node.destroy()
+            _remove_mirror_node(node)
         elif role.startswith(('obj_animation:', 'obj_scene:', 'obj_extras:')) and role.split(':')[-1] not in ids:
             node.setComment('SoulShot: shot removed. Work preserved for manual recovery.')
     children = list(obj.children()) if hasattr(obj, 'children') else []
     warnings = []
+    cam_updates = {}
     for shot in sorted(project.shots, key=shot_sort_key):
         role = 'obj_mirror:' + shot.id
         node = roles.get(role)
@@ -216,8 +248,7 @@ def sync(root):
         if obj_cam is not None:
             if node is not None and node != obj_cam:
                 try:
-                    node.destroy()
-                    if node in children:
+                    if _remove_mirror_node(node) and node in children:
                         children.remove(node)
                 except Exception:
                     pass
@@ -229,14 +260,17 @@ def sync(root):
                 except Exception:
                     pass
             if hasattr(obj_cam, 'path'):
-                shot.obj_camera = obj_cam.path()
+                cam_path = obj_cam.path()
+                if shot.obj_camera != cam_path:
+                    cam_updates[shot.id] = cam_path
             h.tag(obj_cam, project, role)
             roles[role] = obj_cam
-            # Ensure no other lopimportcam exists for this shot
+            # Ensure no other owned lopimportcam exists for this shot
             for n in list(children):
                 if n != obj_cam:
                     n_role = getattr(n, 'userData', lambda k: None)(h.ROLE) or ''
-                    if n_role == role or getattr(n, 'name', lambda: '')() == expected:
+                    n_owner = getattr(n, 'userData', lambda k: None)(h.OWNER)
+                    if n_role == role or (n_owner == project.id and getattr(n, 'name', lambda: '')() == expected):
                         t = getattr(n, 'type', lambda: None)()
                         tname = t.name().split('::')[0] if t else ''
                         if tname == 'lopimportcam':
@@ -255,19 +289,22 @@ def sync(root):
                 source = h.tagged(root, 'terminal:camera_anim:' + shot.id)
             except ValueError:
                 warnings.append(shot.name + ': camera section output missing; use Update to repair its boundary.')
-                continue
-            if node is None:
-                node = h.tag(h.node_of(obj, ('lopimportcam',), slug(shot.name)), project, role)
-                roles[role] = node
-            elif node.type().name().split('::')[0] != 'lopimportcam':
-                warnings.append(node.path() + ': managed camera type was changed; preserved unchanged.')
-                continue
-            if node.name() != slug(shot.name):
-                node.setName(slug(shot.name), unique_name=True)
-            for name, value in (('loppath', source.path()), ('primpath', shot.camera)):
-                parm = node.parm(name)
-                if parm.rawValue() != value:
-                    parm.set(value, follow_parm_reference=False)
+                source = None
+            if source is not None:
+                if node is None:
+                    node = h.tag(h.node_of(obj, ('lopimportcam',), slug(shot.name)), project, role)
+                    roles[role] = node
+                    children.append(node)
+                elif node.type().name().split('::')[0] != 'lopimportcam':
+                    warnings.append(node.path() + ': managed camera type was changed; preserved unchanged.')
+                    node = None
+                if node is not None:
+                    if node.name() != slug(shot.name):
+                        node.setName(slug(shot.name), unique_name=True)
+                    for name, value in (('loppath', source.path()), ('primpath', shot.camera)):
+                        parm = node.parm(name)
+                        if parm is not None and parm.rawValue() != value:
+                            parm.set(value, follow_parm_reference=False)
 
         # Animation container: created by default for every shot
         role = 'obj_animation:' + shot.id
@@ -325,10 +362,62 @@ def sync(root):
             if extras.name() != name:
                 extras.setName(name, unique_name=True)
 
-    organize(root)
-    if project.active:
+    if cam_updates:
+        try:
+            writable = h.load(root)
+            for sid, cam_path in cam_updates.items():
+                writable.shot(sid).obj_camera = cam_path
+            h.save(root, writable)
+        except Exception:
+            pass
+    if do_organize:
+        organize(root)
+    if apply_visibility and project.active:
         show_shot(root, project.active)
-    root.setUserData('soulshot.obj_warnings', '\n'.join(warnings))
+    warn_str = '\n'.join(warnings)
+    if (root.userData('soulshot.obj_warnings') or '') != warn_str:
+        root.setUserData('soulshot.obj_warnings', warn_str)
+
+
+def _move_if_needed(node, x, y):
+    p = node.position()
+    if abs(p[0] - x) > 0.001 or abs(p[1] - y) > 0.001:
+        node.setPosition(hou.Vector2((x, y)))
+
+
+def _sync_network_box(frame, comment, target_color, items, bounds):
+    comment_fn = getattr(frame, 'comment', None)
+    if not callable(comment_fn) or comment_fn() != comment:
+        frame.setComment(comment)
+    color_fn = getattr(frame, 'color', None)
+    if not callable(color_fn):
+        frame.setColor(target_color)
+    else:
+        try:
+            if color_fn() != target_color:
+                frame.setColor(target_color)
+        except Exception:
+            frame.setColor(target_color)
+    frame.setAutoFit(False)
+    items_list = list(items)
+    if items_list and bounds is not None:
+        # Detach items before resizing bounds; native network boxes translate attached contents.
+        positions = [(n, hou.Vector2(tuple(n.position()))) for n in items_list]
+        for n in tuple(frame.items()):
+            frame.removeItem(n)
+        frame.setBounds(bounds)
+        for n, pos in positions:
+            n.setPosition(pos)
+            frame.addItem(n)
+    else:
+        current_items = set(frame.items())
+        desired_items = set(items_list)
+        if current_items != desired_items:
+            for n in tuple(current_items - desired_items):
+                frame.removeItem(n)
+            for n in items_list:
+                if n not in current_items:
+                    frame.addItem(n)
 
 
 def show_shot(root, shot_id):
@@ -351,7 +440,7 @@ def organize(root):
     children = list(obj.children()) if hasattr(obj, 'children') else []
 
     # 1. Recognize OBJ level cameras, remove redundant lopimportcam nodes, and place the OBJ camera in the network box
-    project_changed = False
+    cam_updates = {}
     for shot in project.shots:
         obj_cam = find_obj_camera(root, shot, children=children)
         if obj_cam is not None:
@@ -363,14 +452,14 @@ def organize(root):
                 except Exception:
                     pass
             if hasattr(obj_cam, 'path') and shot.obj_camera != obj_cam.path():
-                shot.obj_camera = obj_cam.path()
-                project_changed = True
+                cam_updates[shot.id] = obj_cam.path()
 
-            # Remove redundant lopimportcam for this shot
+            # Remove redundant owned lopimportcam for this shot
             for n in list(children):
                 if n != obj_cam:
                     role = getattr(n, 'userData', lambda k: None)(h.ROLE) or ''
-                    if role == 'obj_mirror:' + shot.id or getattr(n, 'name', lambda: '')() == expected_name:
+                    n_owner = getattr(n, 'userData', lambda k: None)(h.OWNER)
+                    if role == 'obj_mirror:' + shot.id or (n_owner == project.id and getattr(n, 'name', lambda: '')() == expected_name):
                         t = getattr(n, 'type', lambda: None)()
                         tname = t.name().split('::')[0] if t else ''
                         if tname == 'lopimportcam':
@@ -381,9 +470,12 @@ def organize(root):
                             except Exception:
                                 pass
 
-    if project_changed:
+    if cam_updates:
         try:
-            h.save(root, project)
+            writable = h.load(root)
+            for sid, cam_path in cam_updates.items():
+                writable.shot(sid).obj_camera = cam_path
+            h.save(root, writable)
         except Exception:
             pass
 
@@ -397,39 +489,35 @@ def organize(root):
     if frame is None:
         frame = obj.createNetworkBox('SoulShot_Cameras_Animation_' + project.id)
         root.setUserData('soulshot.obj_box', frame.name())
-    frame.setComment('Cameras and Animation')
     source = h.network(root).findNetworkBox(root.name() + '__box_camera_anim')
     src_col = source.color() if (source is not None and callable(source.color)) else (source.color if source is not None else None)
-    frame.setColor(src_col if src_col is not None else hou.Color(color('camera_anim')))
+    cam_color = src_col if src_col is not None else hou.Color(color('camera_anim'))
     origin = root.userData('soulshot.obj_origin')
     if origin is None:
         x = max((n.position()[0] + n.size()[0] for n in obj.children() if n not in nodes), default=-4) + 4
         origin = json.dumps([x, 0])
         root.setUserData('soulshot.obj_origin', origin)
     x, y = json.loads(origin)
-    frame.setAutoFit(False)
-    for n in tuple(frame.items()):
-        frame.removeItem(n)
     roles = {n.userData(h.ROLE): n for n in nodes}
     active = []
     for i, shot in enumerate(sorted(project.shots, key=shot_sort_key)):
         for row, key in enumerate(('obj_mirror:', 'obj_animation:', 'obj_scene:')):
             node = roles.get(key + shot.id)
             if node is not None:
-                node.setPosition(hou.Vector2((x + i * 5, y - row * 3)))
+                _move_if_needed(node, x + i * 5, y - row * 3)
                 active.append(node)
     # Retired animation workspaces stay visible; never clear or remove them.
     retired = [n for n in nodes if n not in active and (n.userData(h.ROLE) or '').startswith(('obj_animation:', 'obj_scene:'))]
     for i, node in enumerate(retired):
-        node.setPosition(hou.Vector2((x + i * 5, y - 10)))
+        _move_if_needed(node, x + i * 5, y - 10)
         active.append(node)
+    cam_bounds = None
     if active:
         lo = hou.Vector2((min(n.position()[0] for n in active) - 2, min(n.position()[1] for n in active) - 1))
         hi = hou.Vector2((max(n.position()[0] + max(n.size()[0], len(n.name()) * .15) for n in active) + 2,
                           max(n.position()[1] + n.size()[1] for n in active) + 2))
-        frame.setBounds(hou.BoundingRect(lo, hi))
-        for node in active:
-            frame.addItem(node)
+        cam_bounds = hou.BoundingRect(lo, hi)
+    _sync_network_box(frame, 'Cameras and Animation', cam_color, active, cam_bounds)
 
     # Extras section: frame in grey for extra geometry / simulations per shot
     extras_name = root.userData('soulshot.obj_extras_box')
@@ -437,33 +525,29 @@ def organize(root):
     if frame_extras is None:
         frame_extras = obj.createNetworkBox('SoulShot_Extras_' + project.id)
         root.setUserData('soulshot.obj_extras_box', frame_extras.name())
-    frame_extras.setComment('Extras')
     from . import theme
-    frame_extras.setColor(hou.Color(theme.frame_color('extras')))
-    frame_extras.setAutoFit(False)
-    for n in tuple(frame_extras.items()):
-        frame_extras.removeItem(n)
+    extras_color = hou.Color(theme.frame_color('extras'))
 
     y_extras = (min(n.position()[1] for n in (active or retired)) - 4) if (active or retired) else (y - 12)
     active_extras = []
     for i, shot in enumerate(sorted(project.shots, key=shot_sort_key)):
         node = roles.get('obj_extras:' + shot.id)
         if node is not None:
-            node.setPosition(hou.Vector2((x + i * 5, y_extras)))
+            _move_if_needed(node, x + i * 5, y_extras)
             active_extras.append(node)
 
     retired_extras = [n for n in nodes if n not in active_extras and (n.userData(h.ROLE) or '').startswith('obj_extras:')]
     for i, node in enumerate(retired_extras):
-        node.setPosition(hou.Vector2((x + i * 5, y_extras - 5)))
+        _move_if_needed(node, x + i * 5, y_extras - 5)
         active_extras.append(node)
 
+    extras_bounds = None
     if active_extras:
         lo_ex = hou.Vector2((min(n.position()[0] for n in active_extras) - 2, min(n.position()[1] for n in active_extras) - 1))
         hi_ex = hou.Vector2((max(n.position()[0] + max(n.size()[0], len(n.name()) * .15) for n in active_extras) + 2,
                              max(n.position()[1] + n.size()[1] for n in active_extras) + 2))
-        frame_extras.setBounds(hou.BoundingRect(lo_ex, hi_ex))
-        for node in active_extras:
-            frame_extras.addItem(node)
+        extras_bounds = hou.BoundingRect(lo_ex, hi_ex)
+    _sync_network_box(frame_extras, 'Extras', extras_color, active_extras, extras_bounds)
 
 
 def retire(root):

@@ -11,9 +11,10 @@ from . import houdini as h
 
 def _set_inputs(node,sources):
     old=node.inputs()
-    for index in range(max(len(old),len(sources))):
-        value=sources[index] if index<len(sources) else None
+    for index,value in enumerate(sources):
         if (old[index] if index<len(old) else None)!=value:node.setInput(index,value)
+    for index in range(len(node.inputs())-1,len(sources)-1,-1):
+        node.setInput(index,None)
 
 
 def history_nodes(tops):
@@ -66,6 +67,7 @@ def sync_all_shots(root):
         final=roles.get('all_shots')
         if final is None:
             final=h.tag(h.node_of(tops,('merge',),'ALL_SHOTS'),project,'all_shots');created.append(final)
+        active_wired={final}
         previous=None
         for index,(shot,kind) in enumerate(desired):
             role='batch_'+kind+':'+shot.id;node=roles.get(role)
@@ -73,12 +75,17 @@ def sync_all_shots(root):
                 node=create_task(root,shot,kind,tops);created.append(node)
             if node.userData('soulshot.canonical')!=shot.id:node.setUserData('soulshot.canonical',shot.id)
             _set_inputs(node,[previous] if previous is not None else [])
+            active_wired.add(node)
             previous=node
             if index+1==len(desired) or desired[index+1][0].id!=shot.id:
                 gate=roles.get('batch_continue:'+shot.id)
-                if gate is None:gate=create_completion(root,shot,tops)
-                _set_inputs(gate,[previous]);previous=gate
+                if gate is None:
+                    gate=create_completion(root,shot,tops);created.append(gate)
+                _set_inputs(gate,[previous]);active_wired.add(gate);previous=gate
         _set_inputs(final,[previous] if previous is not None else [])
+        # Disconnect dormant kept tasks/gates so deactivated shots never bifurcate upstream outputs.
+        for dormant in managed-active_wired-obsolete:
+            _set_inputs(dormant,[])
     except Exception:
         for node,inputs in wires.items():_set_inputs(node,inputs)
         for node in reversed(tuple(n for n in tops.children() if n not in before)):node.destroy()
@@ -158,7 +165,8 @@ def assert_idle(tops):
     for node in tops.children():
         getter = getattr(node,'getPDGNode',None)
         pdg_node = getter() if getter else None
-        if pdg_node is not None and (pdg_node.context.cooking or pdg_node.context.canceling):
+        ctx = getattr(pdg_node,'context',None) if pdg_node is not None else None
+        if ctx is not None and (ctx.cooking or ctx.canceling):
             raise ValueError('Wait for the TOP cook to finish or stop it before changing the queue.')
 
 
@@ -167,8 +175,10 @@ def rebuild(root, ids=None, mode='both', snapshot=None, reuse=False):
     """Construct the replacement before deleting generated nodes; keep custom nodes/schedulers."""
     if mode not in ('both','render','comp','preview'):
         raise ValueError('Unknown queue mode.')
+    ids = None if ids is None else list(ids)
+    id_set = None if ids is None else set(ids)
     project = h._read(root)
-    shots = sorted((s for s in project.shots if (ids is None or s.id in ids) and enabled_kinds(s,mode)),key=shot_sort_key)
+    shots = sorted((s for s in project.shots if (id_set is None or s.id in id_set) and enabled_kinds(s,mode)),key=shot_sort_key)
     if not shots:
         raise ValueError('No enabled shots selected for this operation.')
     tops = h.tagged(root,'topnet')
@@ -180,18 +190,34 @@ def rebuild(root, ids=None, mode='both', snapshot=None, reuse=False):
     if mode != 'preview' and reuse and tops.userData('soulshot.queue_mode') != 'preview':
         # Submission reuses canonical tasks; only selection/dependency changes
         # alter wiring. Render quality never changes TOP structure.
-        tops.setUserData('soulshot.queue_scope',json.dumps(list(ids) if ids is not None else None))
-        tops.setUserData('soulshot.queue_mode',mode)
-        final=sync_all_shots(root)
-        for shot in shots:
-            for kind in enabled_kinds(shot,mode):
-                task=h.tagged(root,'batch_'+kind+':'+shot.id)
-                target=h.tagged(root,('render:' if kind=='render' else 'comp_output:')+shot.id)
-                task.parm('roppath').set(target.path())
-                task.parm('useexternalhip').set(int(snapshot is not None))
-                if snapshot is not None:task.parm('externalhip').set(str(snapshot).replace('\\','/'))
-        organize(root,synchronize=False)
-        return final
+        old_scope = tops.userData('soulshot.queue_scope')
+        old_mode = tops.userData('soulshot.queue_mode')
+        saved_tasks = []
+        try:
+            tops.setUserData('soulshot.queue_scope',json.dumps(ids))
+            tops.setUserData('soulshot.queue_mode',mode)
+            final=sync_all_shots(root)
+            for shot in shots:
+                for kind in enabled_kinds(shot,mode):
+                    task=h.tagged(root,'batch_'+kind+':'+shot.id)
+                    target=h.tagged(root,('render:' if kind=='render' else 'comp_output:')+shot.id)
+                    saved_tasks.append((task,task.parm('roppath').unexpandedString(),task.parm('useexternalhip').eval(),task.parm('externalhip').unexpandedString()))
+                    task.parm('roppath').set(target.path())
+                    task.parm('useexternalhip').set(int(snapshot is not None))
+                    if snapshot is not None:task.parm('externalhip').set(str(snapshot).replace('\\','/'))
+            organize(root,synchronize=False)
+            return final
+        except Exception:
+            for key,val in (('soulshot.queue_scope',old_scope),('soulshot.queue_mode',old_mode)):
+                if val is None:tops.destroyUserData(key)
+                else:tops.setUserData(key,val)
+            for task,old_rop,old_use,old_ext in reversed(saved_tasks):
+                try:
+                    task.parm('roppath').set(old_rop)
+                    task.parm('useexternalhip').set(old_use)
+                    task.parm('externalhip').set(old_ext)
+                except Exception:pass
+            raise
     before = set(tops.children())
     history=history_nodes(tops)
     old = {n for n in before if n not in history and n.userData(h.OWNER) == project.id and
@@ -199,7 +225,12 @@ def rebuild(root, ids=None, mode='both', snapshot=None, reuse=False):
     for node in before-old:
         if any(source in old for source in node.inputs()):
             raise ValueError(node.path()+': disconnect this custom node from the generated queue before rebuilding.')
+    saved_preview_rops = []
     if mode=='preview' and snapshot is not None:
+        for pshot in preview.selected(project,ids):
+            pnode=h.tagged(root,'preview:'+pshot.id)
+            pic=h.parameter(pnode,('picture',))
+            saved_preview_rops.append((pnode,pic,pic.unexpandedString(),pnode.userData('soulshot.preview_manifest'),pnode.userData('soulshot.preview_manifest_resolved')))
         shots,manifest=preview.prepare(root,ids)
     names = []
     with hou.undos.group('Rebuild Soul Shot TOPs'):
@@ -240,11 +271,23 @@ def rebuild(root, ids=None, mode='both', snapshot=None, reuse=False):
                     gate.setInput(0,previous);previous=gate
                     names.append((gate,h.slug(shot.name)+'_DONE'))
                 if previous is not None:final.setInput(0,previous)
-        except Exception:
-            for node in tops.children():
-                if node not in before:
-                    node.destroy()
+        except Exception as exc:
+            for node in reversed(tuple(n for n in tops.children() if n not in before)):
+                node.destroy()
             h._node_cache.clear()
+            for pnode,pic,old_pic,old_manifest,old_resolved in reversed(saved_preview_rops):
+                try:pic.set(old_pic,follow_parm_reference=False)
+                except TypeError:pic.set(old_pic)
+                except Exception:pass
+                for key,val in (('soulshot.preview_manifest',old_manifest),('soulshot.preview_manifest_resolved',old_resolved)):
+                    try:
+                        if val is None:pnode.destroyUserData(key)
+                        else:pnode.setUserData(key,val)
+                    except Exception:pass
+            if manifest is not None:
+                from . import preview_files
+                try:preview_files.mark(manifest,'failed',error=str(exc))
+                except Exception:pass
             raise
         if old and hasattr(tops,'deleteItems'):
             tops.deleteItems(tuple(old))
@@ -252,7 +295,7 @@ def rebuild(root, ids=None, mode='both', snapshot=None, reuse=False):
             for node in old:node.destroy()
         h._node_cache.clear()
         h.tag(final,project,'all_shots')
-        tops.setUserData('soulshot.queue_scope',json.dumps(list(ids) if ids is not None else None))
+        tops.setUserData('soulshot.queue_scope',json.dumps(ids))
         tops.setUserData('soulshot.queue_mode',mode)
         for node,name in names:
             node.setName(name,unique_name=True)
@@ -263,6 +306,7 @@ def rebuild(root, ids=None, mode='both', snapshot=None, reuse=False):
 def build(root, ids=None, mode="both", snapshot=None):
     if mode not in ("render", "both", "comp"):
         raise ValueError("Unknown queue mode.")
+    ids = None if ids is None else set(ids)
     project = h._read(root)
     shots = sorted((s for s in project.shots if ids is None or s.id in ids),key=shot_sort_key)
     shots = [s for s in shots if enabled_kinds(s,mode)]
@@ -306,16 +350,32 @@ def build(root, ids=None, mode="both", snapshot=None):
         raise
 
 
+def _dir_target(parm, frame):
+    from . import render_pipeline as rp, render_versions
+    if parm is None:return None
+    raw_val=rp.raw(parm)
+    if raw_val==rp.CRYPTO_EXPRESSION and hasattr(parm,'evalAsStringAtFrame'):
+        return Path(parm.evalAsStringAtFrame(frame)).parent
+    if raw_val==rp.CRYPTO_EXPRESSION:
+        return Path(parm.evalAsString()).parent
+    return Path(render_versions.expand(raw_val,frame)).parent
+
+
+@h.construction
 def submit(root, ids, mode):
     from .settings_houdini import adopt, transaction
+    from .graph import optional
+    from . import render_pipeline as rp, render_versions
+    ids = None if ids is None else list(ids)
     tops=h.tagged(root,'topnet');assert_idle(tops)
     project = adopt(root,ids)
     project.validate()
+    selected_ids = None if ids is None else set(ids)
     # Synchronize existing managed render nodes before validating paths/versioning.
     with transaction(root):
         for shot in project.shots:
-            if shot.id in ids: h.update_output_parameters(root,shot)
-    ids = [s.id for s in project.shots if s.id in ids
+            if selected_ids is None or shot.id in selected_ids: h.update_output_parameters(root,shot)
+    ids = [s.id for s in project.shots if (selected_ids is None or s.id in selected_ids)
            and enabled_kinds(s,mode)]
     if not ids:raise ValueError('No enabled shots selected for this operation.')
     tops=h.tagged(root,'topnet');assert_idle(tops)
@@ -331,19 +391,24 @@ def submit(root, ids, mode):
     # Same folder preserves $HIP-relative assets without rewriting paths.
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
     snapshot = source.with_name(source.stem + "_SoulShot_job_" + stamp + source.suffix)
-    version_plan=None;launched=False
+    version_plan=None;launched=False;saved_skip=[];queue=None
     try:
         for shot in project.shots:
             if shot.id not in ids:
                 continue
             if enabled_kinds(shot,mode) == ["comp"]:
-                missing = [f for f in range(*_inclusive(shot.render_range))
-                           if not Path(hou.expandString(project.output(shot, frame=f"{f:04d}"))).is_file()]
-                if missing:
-                    raise ValueError(f"{shot.name}: source renders missing at frame {missing[0]} "
-                                     f"({len(missing)} missing).")
+                native_node=optional(root,'render_native:'+shot.id)
+                pic_parm=native_node.parm('picture') if native_node is not None else None
+                pattern=(rp.raw(pic_parm) if pic_parm is not None else '') or project.output(shot)
+                if not render_versions.complete([pattern],shot.render_range):
+                    missing = [f for f in range(*_inclusive(shot.render_range))
+                               if not (Path(render_versions.expand(pattern, f)).is_file()
+                                       and Path(render_versions.expand(pattern, f)).stat().st_size > 0)]
+                    first_missing=missing[0] if missing else shot.render_range[0]
+                    count_missing=len(missing) if missing else 1
+                    raise ValueError(f"{shot.name}: source renders missing at frame {first_missing} "
+                                     f"({count_missing} missing).")
         if mode!='preview':
-            from . import render_versions
             render_ids=[shot.id for shot in project.shots if shot.id in ids and 'render' in enabled_kinds(shot,mode)]
             version_plan=render_versions.plan(root,render_ids)
             with hou.undos.group('Version SoulShot renders'):
@@ -356,32 +421,48 @@ def submit(root, ids, mode):
             for shot in project.shots:
                 if shot.id in ids and 'render' in enabled_kinds(shot,mode):
                     rop=h.tagged(root,'render:'+shot.id)
-                    set_managed(h.parameter(rop,labels=('Skip Existing Frames',)),1)
+                    skip_parm=h.parameter(rop,('skiprenderedframes',),('Skip Existing Frames',))
+                    saved_skip.append((skip_parm,skip_parm.eval()))
+                    set_managed(skip_parm,1)
         queue = final = rebuild(root, ids, mode, snapshot, reuse=True)
         if mode!='preview':
-            from .graph import optional
             from .pipeline import prior_bypass
             for shot in project.shots:
                 if shot.id not in ids:continue
+                start_frame=shot.render_range[0]
                 for kind in enabled_kinds(shot,mode):
                     if kind=='render':
                         native=h.tagged(root,'render_native:'+shot.id)
-                        Path(render_versions.expand(native.parm('picture').evalAsString(),shot.start)).parent.mkdir(parents=True,exist_ok=True)
+                        folder=_dir_target(native.parm('picture'),start_frame)
+                        if folder is not None:folder.mkdir(parents=True,exist_ok=True)
                         crypto=optional(root,'crypto:'+shot.id)
                         if crypto is not None and not prior_bypass(crypto):
-                            Path(render_versions.expand(crypto.parm('cryptopicture').evalAsString(),shot.start)).parent.mkdir(parents=True,exist_ok=True)
+                            cfolder=_dir_target(crypto.parm('cryptopicture'),start_frame)
+                            if cfolder is not None:cfolder.mkdir(parents=True,exist_ok=True)
                     elif kind=='comp':
                         comp=h.tagged(root,'comp_output:'+shot.id)
                         parm=h.parameter(comp,('picture','filename','outputfile'),('Output Picture','Output File','File Name'))
-                        Path(render_versions.expand(parm.evalAsString(),shot.start)).parent.mkdir(parents=True,exist_ok=True)
+                        cfolder=_dir_target(parm,start_frame)
+                        if cfolder is not None:cfolder.mkdir(parents=True,exist_ok=True)
         hou.hipFile.save()
         shutil.copy2(source, snapshot)
         launched=True
         final.cookWorkItems(block=(mode=="preview" and not hou.isUIAvailable()))
-    except Exception:
+    except Exception as exc:
         # Restore paths/metadata if submission setup failed. Once workers may
         # have started, retain the selected version so retries resume it.
-        if version_plan is not None and not launched:version_plan.rollback()
+        if not launched:
+            for parm,old_val in reversed(saved_skip):
+                try:parm.set(old_val,follow_parm_reference=False)
+                except TypeError:parm.set(old_val)
+                except Exception:pass
+            if version_plan is not None:version_plan.rollback()
+            if mode=='preview' and queue is not None:
+                manifest=queue.userData('soulshot.preview_manifest')
+                if manifest:
+                    from . import preview_files
+                    try:preview_files.mark(manifest,'failed',error=str(exc))
+                    except Exception:pass
         # Keep the graph and snapshot for diagnosis. Never delete an output.
         raise
     return queue
@@ -389,6 +470,16 @@ def submit(root, ids, mode):
 
 def _inclusive(pair):
     return pair[0], pair[1] + 1
+
+
+def _is_idle(tops):
+    for node in tops.children():
+        getter = getattr(node,'getPDGNode',None)
+        pdg_node = getter() if getter else None
+        ctx = getattr(pdg_node,'context',None) if pdg_node is not None else None
+        if ctx is not None and (ctx.cooking or ctx.canceling):
+            return False
+    return True
 
 
 def organize(root,synchronize=True):
@@ -407,19 +498,33 @@ def organize(root,synchronize=True):
         if final is not None:
             final.setPosition(hou.Vector2((0,-row*3)));final.setDisplayFlag(True)
         return
+    if synchronize and not _is_idle(tops):
+        synchronize=False
     final=sync_all_shots(root) if synchronize else h.tagged(root,'all_shots')
     row=0
     scope=json.loads(tops.userData('soulshot.queue_scope') or 'null')
     mode=tops.userData('soulshot.queue_mode') or 'both'
     nodes={n.userData(h.ROLE):n for n in tops.children() if n.userData('soulshot.canonical')}
-    for shot in sorted(h._read(root).shots,key=shot_sort_key):
+    ordered_shots=sorted(h._read(root).shots,key=shot_sort_key)
+    placed=set()
+    for shot in ordered_shots:
         if scope is not None and shot.id not in scope:continue
-        for kind in enabled_kinds(shot,mode):
+        kinds=enabled_kinds(shot,mode)
+        if not kinds:continue
+        for kind in kinds:
             node=nodes.get('batch_'+kind+':'+shot.id)
-            if node is not None:node.setPosition(hou.Vector2((4,-row*3)));row+=1
+            if node is not None:
+                node.setPosition(hou.Vector2((4,-row*3)));placed.add(node);row+=1
         gate=nodes.get('batch_continue:'+shot.id)
-        if gate is not None:gate.setPosition(hou.Vector2((4,-row*3)));row+=1
+        if gate is not None:
+            gate.setPosition(hou.Vector2((4,-row*3)));placed.add(gate);row+=1
     final.setPosition(hou.Vector2((4,-row*3)))
+    dormant_row=0
+    for shot in ordered_shots:
+        for prefix in ('batch_render:','batch_comp:','batch_continue:'):
+            node=nodes.get(prefix+shot.id)
+            if node is not None and node not in placed:
+                node.setPosition(hou.Vector2((-2,-dormant_row*3)));placed.add(node);dormant_row+=1
     history=history_nodes(tops)
     for index,end in enumerate(sorted((n for n in history if n.userData(h.ROLE)=='batch_finish'),key=lambda n:n.name())):
         chain=[];pending=[end];seen=set()
@@ -432,30 +537,33 @@ def organize(root,synchronize=True):
 
 def progress(queue):
     """Read existing PDG state/log locations without cooking or scanning outputs."""
-    jobs=[];ordered=[];node=queue;seen=set()
-    while node not in seen:
-        seen.add(node)
-        inputs=[source for source in node.inputs() if source is not None]
-        if len(inputs)>1:
-            ordered=list(queue.parent().children());break  # Legacy parallel queue.
-        if not inputs:
-            ordered.reverse();break
-        node=inputs[0];ordered.append(node)
+    jobs=[];ordered=[];stack=[s for s in reversed(queue.inputs()) if s is not None];seen={queue}
+    while stack:
+        node=stack.pop()
+        if node in seen:continue
+        seen.add(node);ordered.append(node)
+        stack.extend(source for source in reversed(node.inputs()) if source is not None)
+    ordered.reverse()
     for node in ordered:
         if not node.userData('soulshot.canonical') or not (node.userData(h.ROLE) or '').startswith(('batch_render:','batch_comp:')):continue
         pdg_node=node.getPDGNode()
-        for item in (pdg_node.workItems if pdg_node is not None else ()):
+        for item in (getattr(pdg_node,'workItems',()) if pdg_node is not None else ()):
             jobs.append((node.name(),str(item.state),getattr(item,'logURI','')))
     graph=queue.getPDGNode()
-    running=graph is not None and (graph.context.cooking or graph.context.canceling)
-    active=[job for job in jobs if job[1].endswith('Cooking')]
-    failed=[job for job in jobs if 'Fail' in job[1]]
-    cancelled=[job for job in jobs if 'Cancel' in job[1]]
-    done=[job for job in jobs if job[1].endswith(('CookedSuccess','CookedCache'))]
-    waiting=len(jobs)-len(active)-len(failed)-len(cancelled)-len(done)
-    state='running' if running else 'failed' if failed else 'cancelled' if cancelled else 'incomplete' if waiting or active else 'finished' if jobs else 'not started'
-    message='Final '+state+': '+str(len(active))+' running, '+str(waiting)+' waiting, '+str(len(done))+' finished'
+    ctx=getattr(graph,'context',None) if graph is not None else None
+    running=ctx is not None and (ctx.cooking or ctx.canceling)
+    active=[];failed=[];cancelled=[];done=[];waiting_count=0
+    for job in jobs:
+        state_str=job[1]
+        if state_str.endswith('Cooking'):active.append(job)
+        elif 'Fail' in state_str:failed.append(job)
+        elif 'Cancel' in state_str:cancelled.append(job)
+        elif state_str.endswith(('CookedSuccess','CookedCache')):done.append(job)
+        else:waiting_count+=1
+    state='running' if running else 'failed' if failed else 'cancelled' if cancelled else 'incomplete' if waiting_count or active else 'finished' if jobs else 'not started'
+    message='Final '+state+': '+str(len(active))+' running, '+str(waiting_count)+' waiting, '+str(len(done))+' finished'
     if failed:message+=', '+str(len(failed))+' failed'
+    if cancelled:message+=', '+str(len(cancelled))+' cancelled'
     relevant=failed or active or cancelled
     if relevant:
         name,_,log=relevant[0];message+=' — '+name

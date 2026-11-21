@@ -28,20 +28,44 @@ class Asset:
 def availability(path):
     if not path or '$' in path or '`' in path:return 'Unresolved'
     if path.startswith(('op:','opdef:','oplib:','temp:')):return 'Internal'
-    if '.usdz[' in path.lower():return 'Package asset' if os.path.isfile(path.split('[',1)[0]) else 'Missing package'
+    lower_path=path.lower()
+    if '.usdz[' in lower_path:
+        pkg=path[:lower_path.find('.usdz[')+5]
+        return 'Package asset' if os.path.isfile(pkg) else 'Missing package'
     if '://' in path:return 'Resolver asset'
-    pattern=path.replace('<UDIM>','[0-9][0-9][0-9][0-9]').replace('<udim>','[0-9][0-9][0-9][0-9]')
-    pattern=_FORMAT_SPEC_RE.sub('*',pattern);pattern=_HASH_SPEC_RE.sub('*',pattern)
-    if glob.has_magic(pattern):return 'Pattern matches' if next(glob.iglob(pattern),None) else 'Missing pattern'
+    has_udim='<udim>' in lower_path
+    has_fmt=bool(_FORMAT_SPEC_RE.search(path))
+    has_hash=bool(_HASH_SPEC_RE.search(path))
+    has_wild='*' in path or '?' in path
+    if has_udim or has_fmt or has_hash or has_wild:
+        pattern=glob.escape(path)
+        pattern=pattern.replace('<UDIM>','[0-9][0-9][0-9][0-9]').replace('<udim>','[0-9][0-9][0-9][0-9]')
+        pattern=_FORMAT_SPEC_RE.sub('*',pattern);pattern=_HASH_SPEC_RE.sub('*',pattern)
+        if has_wild:
+            pattern=pattern.replace('[*]','*').replace('[?]','?')
+        return 'Pattern matches' if next(glob.iglob(pattern),None) else 'Missing pattern'
     return 'Available' if os.path.isfile(path) else 'Missing'
 
 def writable(parm):
     try:
-        if parm.isLocked():return False,'Locked parameter'
-        if parm.node().isInsideLockedHDA():return False,'Inside a locked asset'
-        if parm.keyframes():return False,'Expression or animated parameter; edit in Houdini'
-        if parm.getReferencedParm()!=parm:return False,'Parameter reference; edit its source'
-        if parm.isDisabled():return False,'Disabled parameter'
+        if getattr(parm,'isLocked',lambda:False)():return False,'Locked parameter'
+    except AttributeError:pass
+    except Exception as exc:return False,str(exc)
+    try:
+        node=parm.node()
+        if getattr(node,'isInsideLockedHDA',lambda:False)():return False,'Inside a locked asset'
+    except AttributeError:pass
+    except Exception as exc:return False,str(exc)
+    try:
+        if getattr(parm,'keyframes',lambda:())():return False,'Expression or animated parameter; edit in Houdini'
+    except AttributeError:pass
+    except Exception as exc:return False,str(exc)
+    try:
+        if getattr(parm,'getReferencedParm',lambda:parm)()!=parm:return False,'Parameter reference; edit its source'
+    except AttributeError:pass
+    except Exception as exc:return False,str(exc)
+    try:
+        if getattr(parm,'isDisabled',lambda:False)():return False,'Disabled parameter'
     except AttributeError:pass
     except Exception as exc:return False,str(exc)
     return True,''
@@ -77,7 +101,9 @@ def production_input(parm,raw):
     # Native file pickers can also represent directories and executable/scripts.
     if tags.get('filechooser_pattern','').lower() in ('*.py','*.cmd','*.exe','*.bat'):
         return False
-    lower=raw.lower().split('[',1)[0]
+    lower_raw=raw.lower()
+    usdz_idx=lower_raw.find('.usdz[')
+    lower=lower_raw[:usdz_idx+5] if usdz_idx>=0 else lower_raw
     asset_suffix=lower.endswith(_ASSET_SUFFIXES)
     try:
         file_picker=template.stringType()==hou.stringParmType.FileReference
@@ -118,19 +144,22 @@ def collect_iter(cancelled=lambda:False):
     patterns={}
     for node in scene.allSubChildren(recurse_in_locked_nodes=False):
         if cancelled():return
-        if node.isInsideLockedHDA():continue
-        # Match labels too: custom file pickers need not be named 'file'.
-        node_type=node.type()
-        if node_type not in patterns:
-            try:patterns[node_type]='*file* *asset* *texture* *map* *cache* '+' '.join(file_template_names(node_type.parmTemplates()))
-            except AttributeError:patterns[node_type]='*file* *asset* *texture* *map* *cache* '
-        pattern=patterns[node_type]
-        parms=list(node.globParms(pattern,ignore_case=True,search_label=True))
-        seen=set(parms)
-        try:spares=node.spareParms()
-        except AttributeError:spares=()
-        for parm in spares:
-            if parm not in seen:parms.append(parm);seen.add(parm)
+        try:
+            if node.isInsideLockedHDA():continue
+            # Match labels too: custom file pickers need not be named 'file'.
+            node_type=node.type()
+            if node_type not in patterns:
+                try:patterns[node_type]='*file* *asset* *texture* *map* *cache* '+' '.join(file_template_names(node_type.parmTemplates()))
+                except AttributeError:patterns[node_type]='*file* *asset* *texture* *map* *cache* '
+            pattern=patterns[node_type]
+            parms=list(node.globParms(pattern,ignore_case=True,search_label=True))
+            seen=set(parms)
+            try:spares=node.spareParms()
+            except AttributeError:spares=()
+            for parm in spares:
+                if parm not in seen:parms.append(parm);seen.add(parm)
+        except hou.Error:
+            continue
 
         for parm in parms:
             if cancelled():return
@@ -199,7 +228,6 @@ def external(rows,cancelled=lambda:False):
             for raw in sorted(refs):
                 if cancelled():break
                 try:
-                    if not absolute_asset_path(raw):continue
                     anchored=Sdf.ComputeAssetPathRelativeToLayer(layer,raw)
                     resolved=str(Ar.GetResolver().Resolve(anchored)) or anchored
                     result.append(Asset(Path(raw.replace('\\','/')).name,raw,resolved,availability(resolved),path+' | via '+', '.join(sorted(sources)),'USD layer',reason='Authored inside an external USD layer; read-only'))
@@ -230,7 +258,8 @@ def apply(changes):
     with hou.undos.group('Soul Shot asset paths'):
         try:
             for row,value in changes:
-                done.append(row);row.parm.set(value,follow_parm_reference=False)
+                row.parm.set(value,follow_parm_reference=False)
+                done.append(row)
                 for root in roots:
                     if row.parm.node().userData(h.OWNER)==h._read(root).id:characters.path_edited(root,row.parm.node(),value)
         except Exception:

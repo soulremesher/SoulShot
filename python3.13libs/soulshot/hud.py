@@ -1,7 +1,8 @@
 """Subtle in-viewport HUD overlay for multishot information."""
 import hou
 from PySide6 import QtCore, QtGui, QtWidgets
-from . import houdini as h, status as workflow
+from shiboken6 import isValid
+from . import houdini as h, status as workflow, ui_style
 from .theme import color as theme_color
 
 _overlays = {}
@@ -19,28 +20,26 @@ class ViewportHUD(QtWidgets.QWidget):
 
     def __init__(self, scene_viewer, parent_widget):
         super().__init__(parent_widget)
-        self.scene_viewer = scene_viewer
         self.setObjectName("SoulShotViewportHUD")
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_NoSystemBackground, True)
-        # Regular child widget inside the SceneViewer pane tab; never float as an OS top-level window.
-        self.setFont(QtGui.QFont("Segoe UI", 9))
+        # Child widgets composite over their parent without top-level translucency flags,
+        # avoiding native window surface rebuilds (white flash) on SceneViewer.qtWindow().
+        self.setAutoFillBackground(False)
+        self._base_font = ui_style.scaled_font(parent_widget.font(), 0.9)
+        self.setFont(self._base_font)
+        self._bold_font = QtGui.QFont(self._base_font)
+        self._bold_font.setBold(True)
+        self._pad_x = 14.0
+        self._dot_w = 13.0
+        self._sep_w = 12.0
+        self._item_gap = 8.0
         self._cached_width = 300
-        self._cached_height = 26
-        self.setFixedHeight(26)
+        self._cached_height = max(24, self.fontMetrics().height() + 10)
+        self.setFixedHeight(self._cached_height)
         self._data = None
 
-        # Pre-cached styling pens, brushes, and fonts for zero-allocation paintEvent
-        self._bold_font = QtGui.QFont(self.font())
-        self._bold_font.setBold(True)
-        self._pen_border = QtGui.QPen(QtGui.QColor(255, 255, 255, 28), 1.0)
-        self._brush_bg = QtGui.QBrush(QtGui.QColor(17, 19, 24, 220))
-        self._pen_status_text = QtGui.QPen(QtGui.QColor(200, 205, 215))
-        self._pen_sep = QtGui.QPen(QtGui.QColor(255, 255, 255, 45))
-        self._pen_shot_name = QtGui.QPen(QtGui.QColor(255, 255, 255))
-        self._pen_range = QtGui.QPen(QtGui.QColor(180, 185, 195))
-        self._pen_cam = QtGui.QPen(QtGui.QColor(160, 170, 185))
+        ui_style.install(self, paint_only=True, track_sections=True).changed.connect(self._update_theme)
+        self._update_theme()
 
         # Track parent moves/resizes to stay positioned at bottom-center of the viewport
         parent_widget.installEventFilter(self)
@@ -58,19 +57,64 @@ class ViewportHUD(QtWidgets.QWidget):
         h.subscribe(self)
         self.refresh()
 
+    def _update_theme(self):
+        if not isValid(self):
+            return
+        parent = self.parentWidget()
+        if parent is not None and isValid(parent):
+            self._base_font = ui_style.scaled_font(parent.font(), 0.9)
+            self.setFont(self._base_font)
+            self._bold_font = QtGui.QFont(self._base_font)
+            self._bold_font.setBold(True)
+            self._cached_height = max(24, self.fontMetrics().height() + 10)
+            self.setFixedHeight(self._cached_height)
+        c = ui_style.colors(self)
+        bg = ui_style.mix(c['window'], c['base'], 0.35)
+        bg.setAlpha(220)
+        ink = ui_style.readable(bg, c['text'])
+        muted = ui_style.mix(bg, ink, 0.78)
+        muted.setAlpha(255)
+        subtle = ui_style.mix(bg, ink, 0.65)
+        subtle.setAlpha(255)
+        border = QtGui.QColor(ink)
+        border.setAlpha(36)
+        sep = QtGui.QColor(ink)
+        sep.setAlpha(75)
+        self._bg_color = bg
+        self._pen_border = QtGui.QPen(border, 1.0)
+        self._brush_bg = QtGui.QBrush(bg)
+        self._pen_status_text = QtGui.QPen(muted)
+        self._pen_sep = QtGui.QPen(sep)
+        self._pen_shot_name = QtGui.QPen(ink)
+        self._pen_range = QtGui.QPen(muted)
+        self._pen_cam = QtGui.QPen(subtle)
+        if self._data:
+            self._data['status_color'] = ui_style.readable(bg, _status_color(self._data['status']), 3.0)
+            self._recalculate_size()
+        self.update()
+
+    def _cleanup_registry(self):
+        for key in [k for k, v in list(_overlays.items()) if v is self or not isValid(v)]:
+            _overlays.pop(key, None)
+
     def _on_parent_destroyed(self):
         try:
-            if hasattr(self, '_poll_timer') and self._poll_timer.isActive():
+            if hasattr(self, '_poll_timer') and isValid(self._poll_timer) and self._poll_timer.isActive():
                 self._poll_timer.stop()
             h.unsubscribe(self)
         except Exception:
             pass
-        self.close()
-        self.deleteLater()
+        self._cleanup_registry()
+        if isValid(self):
+            self.close()
+            self.deleteLater()
 
     def _on_poll(self):
+        if not isValid(self):
+            return
         parent = self.parentWidget()
-        if parent is None:
+        if parent is None or not isValid(parent):
+            self._on_parent_destroyed()
             return
         if not parent.isVisible():
             if self.isVisible():
@@ -86,6 +130,8 @@ class ViewportHUD(QtWidgets.QWidget):
                 self.hide()
 
     def eventFilter(self, watched, event):
+        if not isValid(self):
+            return False
         t = event.type()
         if t in (QtCore.QEvent.Type.Move, QtCore.QEvent.Type.Resize):
             self._update_position()
@@ -98,9 +144,26 @@ class ViewportHUD(QtWidgets.QWidget):
                 self.raise_()
         return super().eventFilter(watched, event)
 
-    def _update_position(self):
+    def _recalculate_size(self):
+        if not self._data:
+            return
+        fm = self.fontMetrics()
+        bfm = QtGui.QFontMetrics(self._bold_font)
+        status_w = fm.horizontalAdvance(self._data['status']) + self._item_gap
+        shot_w = bfm.horizontalAdvance(self._data['shot_name']) + self._item_gap
+        range_w = fm.horizontalAdvance(self._data['range']) + self._item_gap
+        cam_w = fm.horizontalAdvance(self._data['cam']) + 2
+        total_w = round(self._pad_x * 2 + self._dot_w + status_w + shot_w + range_w + cam_w + 3 * self._sep_w)
         parent = self.parentWidget()
-        if parent is None:
+        max_w = max(120, parent.width() - 20) if parent is not None and isValid(parent) and parent.width() > 40 else total_w
+        self._cached_width = max(min(220, max_w), min(total_w, max_w))
+        self.setFixedWidth(self._cached_width)
+
+    def _update_position(self):
+        if not isValid(self):
+            return
+        parent = self.parentWidget()
+        if parent is None or not isValid(parent):
             return
         if not parent.isVisible():
             if self.isVisible():
@@ -110,6 +173,7 @@ class ViewportHUD(QtWidgets.QWidget):
         ph = parent.height()
         if pw <= 0 or ph <= 0:
             return
+        self._recalculate_size()
         # Position centered at the bottom of the viewport (24px above bottom edge)
         local_x = max(10, (pw - self._cached_width) // 2)
         local_y = max(10, ph - self._cached_height - 24)
@@ -118,6 +182,8 @@ class ViewportHUD(QtWidgets.QWidget):
             self.setGeometry(local_x, local_y, self._cached_width, self._cached_height)
 
     def refresh(self):
+        if not isValid(self):
+            return
         try:
             root = h.scene_root()
             if root is None:
@@ -127,11 +193,7 @@ class ViewportHUD(QtWidgets.QWidget):
             if h.scene_loading():
                 return
             project = h._read(root)
-            if not project.shots or not project.active:
-                self._data = None
-                self.hide()
-                return
-            shot = project.shot(project.active)
+            shot = project.find_shot(project.active) if (project.shots and project.active) else None
             if shot is None:
                 self._data = None
                 self.hide()
@@ -148,13 +210,14 @@ class ViewportHUD(QtWidgets.QWidget):
                 cam_name = shot.camera.split('/')[-1]
 
             status_str = shot.status or 'Pending'
+            bg = getattr(self, '_bg_color', ui_style.colors(self)['window'])
 
             # Static info only (no frame counter) to eliminate redraw lag
             new_data = {
                 'shot_name': shot.name,
                 'status': status_str,
-                'status_color': _status_color(status_str),
-                'range': f"{start_f}–{end_f} ({duration}f)",
+                'status_color': ui_style.readable(bg, _status_color(status_str), 3.0),
+                'range': f"{start_f}-{end_f} ({duration}f)",
                 'cam': f"Cam: {cam_name}"
             }
 
@@ -163,19 +226,7 @@ class ViewportHUD(QtWidgets.QWidget):
                 return
 
             self._data = new_data
-
-            # Measure text width cleanly with font metrics
-            fm = self.fontMetrics()
-            dot_space = 14
-            status_w = fm.horizontalAdvance(status_str) + 8
-            shot_w = fm.horizontalAdvance(shot.name) + 6
-            range_w = fm.horizontalAdvance(self._data['range']) + 6
-            cam_w = fm.horizontalAdvance(self._data['cam']) + 6
-            separators = 3 * 16
-
-            total_w = 16 + dot_space + status_w + shot_w + range_w + cam_w + separators + 16
-            self._cached_width = max(220, total_w)
-            self.setFixedWidth(self._cached_width)
+            self._recalculate_size()
             self._update_position()
             self.show()
             self.raise_()
@@ -185,7 +236,7 @@ class ViewportHUD(QtWidgets.QWidget):
                 self.hide()
 
     def paintEvent(self, event):
-        if not self._data:
+        if not self._data or not isValid(self):
             return
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
@@ -200,61 +251,76 @@ class ViewportHUD(QtWidgets.QWidget):
         painter.drawRoundedRect(rect, radius, radius)
 
         fm = self.fontMetrics()
-        y_text = rect.center().y() + fm.ascent() / 2.0 - 1
-        x = 14.0
+        bfm = QtGui.QFontMetrics(self._bold_font)
+        y_text = rect.center().y() + (fm.ascent() - fm.descent()) / 2.0
+        x = self._pad_x
+        max_right = rect.right() - self._pad_x
 
         # Status dot
         st_color = self._data['status_color']
         painter.setPen(QtCore.Qt.PenStyle.NoPen)
         painter.setBrush(st_color)
         painter.drawEllipse(QtCore.QPointF(x + 3.5, rect.center().y()), 3.5, 3.5)
-        x += 13.0
+        x += self._dot_w
 
         # Status text
-        painter.setFont(self.font())
+        painter.setFont(self._base_font)
         painter.setPen(self._pen_status_text)
         st_text = self._data['status']
         painter.drawText(QtCore.QPointF(x, y_text), st_text)
-        x += fm.horizontalAdvance(st_text) + 8.0
+        x += fm.horizontalAdvance(st_text) + self._item_gap
 
-        # Separator dot
         def draw_sep(cur_x):
+            painter.setFont(self._base_font)
             painter.setPen(self._pen_sep)
             painter.drawText(QtCore.QPointF(cur_x, y_text), "·")
-            return cur_x + 12.0
+            return cur_x + self._sep_w
 
         x = draw_sep(x)
 
-        # Shot name (bold white)
+        # Shot name (bold)
         painter.setFont(self._bold_font)
         painter.setPen(self._pen_shot_name)
         s_name = self._data['shot_name']
-        painter.drawText(QtCore.QPointF(x, y_text), s_name)
-        x += fm.horizontalAdvance(s_name) + 8.0
+        avail_shot = max(0, int(max_right - x))
+        s_name_drawn = bfm.elidedText(s_name, QtCore.Qt.TextElideMode.ElideRight, avail_shot)
+        painter.drawText(QtCore.QPointF(x, y_text), s_name_drawn)
+        x += bfm.horizontalAdvance(s_name_drawn) + self._item_gap
 
+        if x + self._sep_w >= max_right:
+            return
         x = draw_sep(x)
 
         # Range & Duration
-        painter.setFont(self.font())
+        painter.setFont(self._base_font)
         painter.setPen(self._pen_range)
-        range_str = self._data['range']
+        range_str = fm.elidedText(self._data['range'], QtCore.Qt.TextElideMode.ElideRight, max(0, int(max_right - x)))
         painter.drawText(QtCore.QPointF(x, y_text), range_str)
-        x += fm.horizontalAdvance(range_str) + 8.0
+        x += fm.horizontalAdvance(range_str) + self._item_gap
 
+        if x + self._sep_w >= max_right:
+            return
         x = draw_sep(x)
 
         # Camera
-        cam_str = self._data['cam']
+        cam_str = fm.elidedText(self._data['cam'], QtCore.Qt.TextElideMode.ElideRight, max(0, int(max_right - x)))
         painter.setPen(self._pen_cam)
         painter.drawText(QtCore.QPointF(x, y_text), cam_str)
 
     def closeEvent(self, event):
         try:
-            if hasattr(self, '_poll_timer') and self._poll_timer.isActive():
+            parent = self.parentWidget()
+            if parent is not None and isValid(parent):
+                parent.removeEventFilter(self)
+        except Exception:
+            pass
+        try:
+            if hasattr(self, '_poll_timer') and isValid(self._poll_timer) and self._poll_timer.isActive():
                 self._poll_timer.stop()
             h.unsubscribe(self)
         except Exception:
             pass
+        self._cleanup_registry()
         super().closeEvent(event)
 
 
@@ -269,7 +335,8 @@ def refresh_all():
     install()
     for hud in list(_overlays.values()):
         try:
-            hud.refresh()
+            if isValid(hud):
+                hud.refresh()
         except Exception:
             pass
 
@@ -282,9 +349,10 @@ def start_keepalive():
             return
     except Exception:
         return
-    if _keepalive_timer is None and hasattr(QtCore, 'QTimer'):
+    if (_keepalive_timer is None or not isValid(_keepalive_timer)) and hasattr(QtCore, 'QTimer'):
         try:
-            _keepalive_timer = QtCore.QTimer()
+            app = QtWidgets.QApplication.instance()
+            _keepalive_timer = QtCore.QTimer(app)
             _keepalive_timer.setInterval(2000)
             _keepalive_timer.timeout.connect(install)
             _keepalive_timer.start()
@@ -315,29 +383,31 @@ def install():
                 continue
             active_keys.add(key)
             qt_win = getattr(pane, 'qtWindow', lambda: None)()
-            if qt_win is None:
+            if qt_win is None or not isValid(qt_win):
                 continue
             existing = _overlays.get(key)
-            if existing is not None:
+            if existing is not None and isValid(existing):
                 try:
                     if existing.parentWidget() is qt_win:
                         continue
-                    else:
-                        existing.close()
-                        existing.deleteLater()
+                    existing.close()
+                    existing.deleteLater()
                 except Exception:
                     pass
+            _overlays.pop(key, None)
             hud = ViewportHUD(pane, qt_win)
             _overlays[key] = hud
 
         for key in list(_overlays.keys()):
-            if key not in active_keys:
-                try:
-                    _overlays[key].close()
-                    _overlays[key].deleteLater()
-                except Exception:
-                    pass
-                del _overlays[key]
+            existing = _overlays.get(key)
+            if key not in active_keys or existing is None or not isValid(existing):
+                if existing is not None and isValid(existing):
+                    try:
+                        existing.close()
+                        existing.deleteLater()
+                    except Exception:
+                        pass
+                _overlays.pop(key, None)
     except Exception:
         pass
 
@@ -346,14 +416,17 @@ def uninstall():
     global _keepalive_timer
     if _keepalive_timer is not None:
         try:
-            _keepalive_timer.stop()
+            if isValid(_keepalive_timer):
+                _keepalive_timer.stop()
+                _keepalive_timer.deleteLater()
         except Exception:
             pass
         _keepalive_timer = None
     for hud in list(_overlays.values()):
         try:
-            hud.close()
-            hud.deleteLater()
+            if isValid(hud):
+                hud.close()
+                hud.deleteLater()
         except Exception:
             pass
     _overlays.clear()

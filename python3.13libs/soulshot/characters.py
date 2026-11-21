@@ -40,14 +40,18 @@ def mutation(root,title):
             for parm,value in reversed(parms):parm.set(value)
             for node,(wires,name,pos,bypass,snapshot,detached) in before.items():
                 for index in range(max(len(node.inputs()),len(wires))):node.setInput(index,wires[index] if index<len(wires) else None)
+            for node in reversed(h.network(root).children()):
+                if node not in nodes:
+                    try:node.destroy()
+                    except hou.ObjectWasDeleted:pass
+            for node,(wires,name,pos,bypass,snapshot,detached) in before.items():
                 node.setName(name,unique_name=True);node.setPosition(pos)
                 if bypass is not None:node.bypass(bypass)
                 for key,value in ((pipeline.SNAPSHOT,snapshot),('soulshot.character_detached',detached)):
                     if value is None:
                         if node.userData(key) is not None:node.destroyUserData(key)
                     else:node.setUserData(key,value)
-            for node in reversed(h.network(root).children()):
-                if node not in nodes:node.destroy()
+            h._node_cache.clear()
             raise
 
 def ensure_source(root,character):
@@ -74,7 +78,7 @@ def sync_shot(root,shot):
             detach(ref,True);detach(anim,True);continue
         source=ensure_source(root,character);merge=optional(root,'char_merge:'+shot.id)
         if merge is None:
-            end=h.tagged(root,'terminal:layout:'+shot.id)
+            end=optional(root,'inherit:layout:local:'+shot.id) or h.tagged(root,'terminal:layout:'+shot.id)
             merge=h.make(root,root,('merge',),h.slug(shot.name)+'_CHARACTERS','char_merge:'+shot.id,end.inputs()[0] if end.inputs() else None)
             merge.setPosition(end.position()+hou.Vector2((0,1.25)));end.setInput(0,merge)
         if ref is None:
@@ -131,7 +135,8 @@ def assign(root,shot_id,character_id,value):
 
 @h.construction
 def remove(root,character_id):
-    project=h.load(root);character=next(c for c in project.characters if c.id==character_id)
+    project=h.load(root);character=next((c for c in project.characters if c.id==character_id),None)
+    if character is None:raise ValueError('Unknown character.')
     from . import batch
     batch.assert_idle(h.tagged(root,'topnet'))
     with mutation(root,'Remove Soul Shot character'):
@@ -142,6 +147,8 @@ def remove(root,character_id):
         source=optional(root,source_role(character_id))
         if source is not None:pipeline.set_bypass(source,True)
         project.characters.remove(character);h.save(root,project);organize(root)
+        from . import obj_workspace
+        obj_workspace.sync(root)
 
 def organize(root):
     owner=h.load(root).id
@@ -156,7 +163,9 @@ def organize(root):
     ordered=sorted(nodes,key=lambda n:n.name())
     for index,node in enumerate(ordered):node.setPosition(hou.Vector2((cell*(index%columns),-row*(index//columns))))
     h.box(root,'box_characters','CHARACTERS',section_color('camera_anim'),nodes)
-    frame=h.network(root).findNetworkBox(root.name()+'__box_characters')
+    box_name=(root.name()+'__box_characters') if h.is_flat(root) else 'box_characters'
+    frame=h.network(root).findNetworkBox(box_name)
+    if frame is None:return
     delta=hou.Vector2((axis-frame.position()[0]-frame.size()[0]/2,top+4-frame.position()[1]))
     for node in nodes:node.setPosition(node.position()+delta)
     h.box(root,'box_characters','CHARACTERS',section_color('camera_anim'),nodes)

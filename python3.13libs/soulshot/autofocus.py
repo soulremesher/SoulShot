@@ -33,12 +33,13 @@ def apply(root, shot, previous=None):
     if camera is None: camera=native
     created=[];wires=[];parameters=[];metadata=[];names=[]
     def set_parm(parm,value):
-        old=parm.evalAsString()
+        old=parm.unexpandedString() if hasattr(parm,'unexpandedString') else parm.evalAsString()
         if old!=value:
-            parameters.append((parm,old));parm.set(value)
+            parm.set(value);parameters.append((parm,old))
     def set_data(node,key,value):
-        if node.userData(key)!=value:
-            metadata.append((node,key,node.userData(key)));node.setUserData(key,value)
+        prev=node.userData(key)
+        if prev!=value:
+            node.setUserData(key,value);metadata.append((node,key,prev))
     try:
         new_target='/'+target_name(shot)
         if focus is None:
@@ -52,7 +53,9 @@ def apply(root, shot, previous=None):
             wires.append((native,0,source));native.setInput(0,focus)
             focus.setPosition(native.position()+hou.Vector2((0,1.25)))
             set_bypass(focus,True)
-        path=focus.parm('primpath').evalAsString()
+        prim_parm=focus.parm('primpath')
+        if prim_parm is None: return False
+        path=prim_parm.evalAsString()
         old_path=path
         snippet=h.parameter(wrangle,('snippet','vexsnippet'),('VEXpression',)) if wrangle else None
         old_code=snippet.evalAsString() if snippet else ''
@@ -95,8 +98,12 @@ def apply(root, shot, previous=None):
         for node,index,source in reversed(wires): node.setInput(index,source)
         for parm,value in reversed(parameters): parm.set(value)
         for node,key,value in reversed(metadata):
-            if value is None: node.destroyUserData(key)
+            if value is None:
+                if node.userData(key) is not None: node.destroyUserData(key)
             else: node.setUserData(key,value)
         for node,name in reversed(names): node.setName(name,unique_name=True)
-        for node in reversed(created): node.destroy()
+        for node in reversed(created):
+            try: node.destroy()
+            except hou.ObjectWasDeleted: pass
+        if created: h._node_cache.clear()
         raise

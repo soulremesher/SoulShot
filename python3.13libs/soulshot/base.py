@@ -49,9 +49,17 @@ def ensure(root):
         return True
     except Exception:
         root.setInput(0,upstream)
-        for node in reversed(created): node.destroy()
-        if before is None: root.destroyUserData('soulshot.layout_origin')
-        else: root.setUserData('soulshot.layout_origin',before)
+        for node in reversed(created):
+            try:
+                node.destroy()
+            except hou.ObjectWasDeleted:
+                pass
+        h._node_cache.clear()
+        if before is None:
+            if root.userData('soulshot.layout_origin') is not None:
+                root.destroyUserData('soulshot.layout_origin')
+        else:
+            root.setUserData('soulshot.layout_origin',before)
         raise
     finally: graph._busy=previous_busy
 
