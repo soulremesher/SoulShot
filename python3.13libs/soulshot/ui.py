@@ -23,6 +23,7 @@ STATUS_COLUMN, DESCRIPTION_COLUMN = 4, 5
 NOTES_COLUMN = DESCRIPTION_COLUMN
 RENDER_COLUMN, COMP_COLUMN, PREVIEW_COLUMN, EDIT_COLUMN = 6, 7, 8, 9
 ACTIVE_ROLE = int(QtCore.Qt.ItemDataRole.UserRole)+1
+OMITTED_ROLE = ACTIVE_ROLE + 1
 
 
 def guarded(fn):
@@ -103,6 +104,10 @@ class CenteredChecks(QtWidgets.QStyledItemDelegate):
             opt.backgroundBrush=QtGui.QBrush(alt)
         else:
             opt.backgroundBrush=QtGui.QBrush(palette.base().color())
+        is_omitted=bool(index.data(OMITTED_ROLE))
+        dimmed_ink=ui_style.mix(palette.color(color_group,QtGui.QPalette.ColorRole.Text),palette.base().color(),.50)
+        if is_omitted:
+            opt.palette.setColor(QtGui.QPalette.ColorRole.Text,dimmed_ink)
         is_status=index.column()==STATUS_COLUMN and index.data(QtCore.Qt.ItemDataRole.UserRole) is not None
         is_check=index.column() in (RENDER_COLUMN,COMP_COLUMN,PREVIEW_COLUMN)
         if is_status:opt.text=''
@@ -115,7 +120,7 @@ class CenteredChecks(QtWidgets.QStyledItemDelegate):
         painter.save()
         painter.setFont(opt.font)
         if name is not None:
-            ink=palette.color(color_group,QtGui.QPalette.ColorRole.Text)
+            ink=dimmed_ink if is_omitted else palette.color(color_group,QtGui.QPalette.ColorRole.Text)
             painter.setPen(ink)
             text_rect=opt.rect.adjusted(12,0,-6,0)
             painter.drawText(text_rect,QtCore.Qt.AlignmentFlag.AlignVCenter,
@@ -141,9 +146,14 @@ class CenteredChecks(QtWidgets.QStyledItemDelegate):
                     painter.drawPath(path)
         if is_status:
             text=index.data(QtCore.Qt.ItemDataRole.UserRole)
-            tint=QtGui.QColor.fromRgbF(*theme_color(workflow.SECTION.get(text,'layout')))
-            fill=ui_style.mix(palette.base().color(),tint,.22)
-            ink=ui_style.readable(fill,tint)
+            if workflow.is_omitted(text):
+                tint=palette.color(color_group,QtGui.QPalette.ColorRole.Mid)
+                fill=ui_style.mix(palette.base().color(),tint,.25)
+                ink=dimmed_ink
+            else:
+                tint=QtGui.QColor.fromRgbF(*theme_color(workflow.SECTION.get(text,'layout')))
+                fill=ui_style.mix(palette.base().color(),tint,.22)
+                ink=ui_style.readable(fill,tint)
             height=min(max(22,opt.fontMetrics.height()+8),max(16,opt.rect.height()-4))
             width=min(opt.rect.width()-12,opt.fontMetrics.horizontalAdvance(text)+height+20)
             rect=QtCore.QRectF(opt.rect.left()+8,opt.rect.center().y()-height/2,width,height)
@@ -162,6 +172,9 @@ class CenteredChecks(QtWidgets.QStyledItemDelegate):
                 path=QtGui.QPainterPath(QtCore.QPointF(cx-7,cy))
                 path.quadTo(cx,cy-8,cx+7,cy);path.quadTo(cx,cy+8,cx-7,cy)
                 painter.drawPath(path);painter.drawEllipse(QtCore.QPointF(cx,cy),2,2)
+            elif workflow.is_omitted(text):
+                painter.drawEllipse(QtCore.QPointF(cx,cy),5,5)
+                painter.drawLine(QtCore.QPointF(cx-3.5,cy+3.5),QtCore.QPointF(cx+3.5,cy-3.5))
             else:painter.drawEllipse(QtCore.QPointF(cx,cy),5,5)
             painter.drawText(rect.adjusted(height,0,-8,0),QtCore.Qt.AlignmentFlag.AlignVCenter,
                              opt.fontMetrics.elidedText(text,QtCore.Qt.TextElideMode.ElideRight,max(0,int(width-height-8))))
@@ -329,8 +342,13 @@ class CSVImportDialog(QtWidgets.QDialog):
         self.resize(760, 520)
         layout = ui_style.dialog_layout(self)
         scene_parts = [p for p in (parsed.scene, parsed.scene_title) if p]
-        subtitle = ('Scene: ' + ' - '.join(scene_parts) + f'  ({parsed.row_count} rows -> {len(parsed.shots)} shots)'
-                    if scene_parts else f'{parsed.row_count} CSV rows grouped into {len(parsed.shots)} SoulShot entries')
+        count_summary = (f'{len(parsed.shots)} shots'
+                         if parsed.row_count == len(parsed.shots)
+                         else f'{parsed.row_count} rows -> {len(parsed.shots)} shots')
+        subtitle = ('Scene: ' + ' - '.join(scene_parts) + f'  ({count_summary})'
+                    if scene_parts else
+                    (f'{len(parsed.shots)} SoulShot entries' if parsed.row_count == len(parsed.shots)
+                     else f'{parsed.row_count} CSV rows grouped into {len(parsed.shots)} SoulShot entries'))
         dialog_heading(layout, 'Import Shots from CSV', subtitle)
 
         if parsed.warnings:
@@ -343,14 +361,14 @@ class CSVImportDialog(QtWidgets.QDialog):
         button('Select All', lambda: self._set_all(True), toolbar)
         button('Deselect All', lambda: self._set_all(False), toolbar)
         toolbar.addStretch(1)
-        self.update_existing = QtWidgets.QCheckBox('Update descriptions of existing shots')
+        self.update_existing = QtWidgets.QCheckBox('Update existing shots (duration & description)')
         self.update_existing.setChecked(True)
         self.update_existing.toggled.connect(self._refresh_actions)
         toolbar.addWidget(self.update_existing)
         layout.addLayout(toolbar)
 
         self.table = QtWidgets.QTreeWidget()
-        self.table.setHeaderLabels(['Shot Name', 'CSV Shot #', 'Action', 'Description'])
+        self.table.setHeaderLabels(['Shot Name', 'Parts', 'Frames', 'Action', 'Description'])
         self.table.setRootIsDecorated(False)
         self.table.setAlternatingRowColors(True)
         self.table.setUniformRowHeights(True)
@@ -361,22 +379,26 @@ class CSVImportDialog(QtWidgets.QDialog):
             sources_text = ' + '.join(entry.source_shots)
             if entry.continuous_count > 1:
                 sources_text += f' ({entry.continuous_count} parts)'
+            frames_text = (str(entry.duration)
+                           if entry.duration is not None
+                           else f'{csv_import.DEFAULT_SHOT_DURATION} (default)')
             desc_single = ' '.join(entry.description.splitlines())
-            item = QtWidgets.QTreeWidgetItem([entry.name, sources_text, '', desc_single])
+            item = QtWidgets.QTreeWidgetItem([entry.name, sources_text, frames_text, '', desc_single])
             item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(0, QtCore.Qt.CheckState.Checked)
             item.setData(0, QtCore.Qt.ItemDataRole.UserRole, entry)
             match = existing_names.get(entry.name.casefold()) or existing_slugs.get(slug(entry.name).casefold())
             item.setData(0, QtCore.Qt.ItemDataRole.UserRole + 1, match)
             if entry.description:
-                item.setToolTip(3, ui_style.escape_tooltip(entry.description))
+                item.setToolTip(4, ui_style.escape_tooltip(entry.description))
             self.table.addTopLevelItem(item)
             self._items.append(item)
         header = self.table.header()
         header.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QtWidgets.QHeaderView.ResizeMode.Stretch)
         self.table.itemChanged.connect(lambda *_: self._refresh_actions())
         layout.addWidget(self.table, 1)
 
@@ -415,22 +437,35 @@ class CSVImportDialog(QtWidgets.QDialog):
                 entry = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
                 existing = item.data(0, QtCore.Qt.ItemDataRole.UserRole + 1)
                 if not checked:
-                    item.setText(2, 'Excluded')
+                    item.setText(3, 'Excluded')
                 elif existing is None:
-                    item.setText(2, f'Create (100f, Pending)')
+                    dur = entry.duration if entry.duration is not None else csv_import.DEFAULT_SHOT_DURATION
+                    item.setText(3, f'Create ({dur}f, Pending)')
                     create_count += 1
-                elif update_flag and entry.description and existing.description != entry.description:
-                    item.setText(2, 'Update description')
-                    update_count += 1
                 else:
-                    item.setText(2, 'Skip (exists)')
-                    skip_count += 1
+                    desc_changed = bool(update_flag and entry.description and existing.description != entry.description)
+                    dur_changed = bool(update_flag and entry.duration is not None and existing.duration != entry.duration)
+                    if desc_changed and dur_changed:
+                        item.setText(3, f'Update ({entry.duration}f, description)')
+                        update_count += 1
+                    elif dur_changed:
+                        item.setText(3, f'Update duration ({entry.duration}f)')
+                        update_count += 1
+                    elif desc_changed:
+                        item.setText(3, 'Update description')
+                        update_count += 1
+                    else:
+                        item.setText(3, 'Skip (exists)')
+                        skip_count += 1
         parts = [f'{create_count} to create']
         if update_count:
-            parts.append(f'{update_count} description update(s)')
+            parts.append(f'{update_count} shot update(s)')
         if skip_count:
             parts.append(f'{skip_count} existing skipped')
-        self.summary_label.setText(', '.join(parts) + f'. New shots start at frame {self.project.start} with duration 100 and status Pending.')
+        has_frames = any(entry.duration is not None for entry in self.parsed.shots)
+        dur_note = (f'CSV Frames duration (default {csv_import.DEFAULT_SHOT_DURATION}f if blank)'
+                    if has_frames else f'duration {csv_import.DEFAULT_SHOT_DURATION}')
+        self.summary_label.setText(', '.join(parts) + f'. New shots start at frame {self.project.start} with {dur_note} and status Pending.')
         self.import_btn.setEnabled((create_count + update_count) > 0)
 
     def selected_names(self):
@@ -441,11 +476,13 @@ class CSVImportDialog(QtWidgets.QDialog):
         ]
 
     def apply(self):
+        checked = self.update_existing.isChecked()
         return csv_import.apply_import_plan(
             self.root,
             self.parsed,
             selected_names=self.selected_names(),
-            update_existing_descriptions=self.update_existing.isChecked(),
+            update_existing_descriptions=checked,
+            update_existing_durations=checked,
         )
 
 
@@ -1260,6 +1297,12 @@ class Panel(QtWidgets.QWidget):
         self.edit_shot_button=button('Edit shot',self.edit_shot,controls)
         self.outputs_button=button('Open output folder',self.outputs,controls)
         controls.addStretch(1)
+        self.show_omitted=QtWidgets.QCheckBox('Show omitted')
+        self.show_omitted.setChecked(True)
+        self.show_omitted.setToolTip('Show or hide shots marked Omitted in the shot table')
+        self.show_omitted.toggled.connect(lambda *_: self.refresh())
+        self.show_omitted.setVisible(False)
+        controls.addWidget(self.show_omitted)
         batch_page = QtWidgets.QWidget()
         bl = QtWidgets.QVBoxLayout(batch_page)
         bl.setContentsMargins(8,10,8,8)
@@ -1373,7 +1416,7 @@ class Panel(QtWidgets.QWidget):
                 from . import graph
                 try:
                     aovs.watch(root);graph.watch(root)
-                    view_signature=(root.sessionId(),root.userData(h.DATA),root.userData('soulshot.ui_render_mode'))
+                    view_signature=(root.sessionId(),root.userData(h.DATA),root.userData('soulshot.ui_render_mode'),self.show_omitted.isChecked())
                 except getattr(hou,'ObjectWasDeleted',RuntimeError):
                     roots = []
                     ready = False
@@ -1430,6 +1473,10 @@ class Panel(QtWidgets.QWidget):
                         with QtCore.QSignalBlocker(self.render_mode):
                             self.render_mode.setCurrentIndex(1 if root.userData('soulshot.ui_render_mode')=='preview' else 0)
                         if self.tabs.currentWidget() is self.characters_page and not self.characters_page.busy:self.characters_page.refresh()
+                        omitted_count = sum(1 for s in project.shots if workflow.is_omitted(s.status))
+                        self.show_omitted.setText(f'Show omitted ({omitted_count})' if omitted_count else 'Show omitted')
+                        self.show_omitted.setVisible(bool(omitted_count))
+                        show_omitted = self.show_omitted.isChecked()
                         for row,shot in enumerate(ordered):
                             item = items.get(shot.id)
                             if item is None:
@@ -1440,6 +1487,8 @@ class Panel(QtWidgets.QWidget):
                                 self.table.takeTopLevelItem(self.table.indexOfTopLevelItem(item))
                                 self.table.insertTopLevelItem(row+1,item)
                             retained.add(shot.id)
+                            omitted = workflow.is_omitted(shot.status)
+                            item.setHidden(omitted and not show_omitted)
                             for column,text in enumerate((shot.name,f'{shot.start}-{shot.end}',
                                                           f'{shot.render_range[0]}-{shot.render_range[1]}',f'{shot.duration}f')):
                                 if item.text(column) != text:
@@ -1453,7 +1502,7 @@ class Panel(QtWidgets.QWidget):
                                 item.setText(STATUS_COLUMN,status_label)
                             if item.data(STATUS_COLUMN,QtCore.Qt.ItemDataRole.UserRole) != status_label:
                                 item.setData(STATUS_COLUMN,QtCore.Qt.ItemDataRole.UserRole,status_label)
-                            item.setToolTip(STATUS_COLUMN,'Click to change workflow status. This is independent of render completion.')
+                            item.setToolTip(STATUS_COLUMN,'Click to change workflow status. Omitting turns off Render/Comp/Preview while keeping nodes and outputs.')
                             cam_info = shot.obj_camera or shot.camera or 'Not assigned'
                             col0_tip = (shot.description.strip() + '\nCamera: ' + cam_info) if shot.description.strip() else ('Camera: ' + cam_info)
                             item.setToolTip(0,ui_style.escape_tooltip(col0_tip))
@@ -1485,6 +1534,8 @@ class Panel(QtWidgets.QWidget):
                             active=shot.id==project.active
                             if item.data(0, ACTIVE_ROLE) != active:
                                 for column in range(self.table.columnCount()):item.setData(column,ACTIVE_ROLE,active)
+                            if item.data(0, OMITTED_ROLE) != omitted:
+                                for column in range(self.table.columnCount()):item.setData(column,OMITTED_ROLE,omitted)
                             description_text = ' '.join(shot.description.splitlines()).strip()
                             if item.text(DESCRIPTION_COLUMN) != description_text:
                                 item.setText(DESCRIPTION_COLUMN,description_text)
@@ -1499,16 +1550,23 @@ class Panel(QtWidgets.QWidget):
                             item.setSelected(shot.id in selected)
                         self.active.setCurrentIndex(self.active.findData(project.active))
                         aov_warn = root.userData('soulshot.aov_warning')
-                        summary_line = f"{len(project.shots)} shots  -  {project.fps:g} fps  -  {project.output_root}"
+                        if omitted_count:
+                            shot_count_text = f"{len(project.shots) - omitted_count} active / {len(project.shots)} shots ({omitted_count} omitted)"
+                        else:
+                            shot_count_text = f"{len(project.shots)} shots"
+                        summary_line = f"{shot_count_text}  -  {project.fps:g} fps  -  {project.output_root}"
                         if aov_warn:
                             summary_line += '\n' + aov_warn
                         self.message.setText(summary_line)
+                if not ready:
+                    self.show_omitted.setVisible(False)
                 for shot_id,item in items.items():
                     if shot_id not in retained:
                         self.table.removeItemWidget(item,EDIT_COLUMN)
                         self.table.takeTopLevelItem(self.table.indexOfTopLevelItem(item))
+                bulk_pool = ([s for s in project.shots if not workflow.is_omitted(s.status)] or project.shots) if ready else []
                 for column,field in ((RENDER_COLUMN,'render_enabled'),(COMP_COLUMN,'comp_enabled'),(PREVIEW_COLUMN,'preview_enabled')):
-                    values=[getattr(shot,field) for shot in project.shots] if ready else []
+                    values=[getattr(shot,field) for shot in bulk_pool]
                     state=(QtCore.Qt.CheckState.Checked if values and all(values) else
                            QtCore.Qt.CheckState.PartiallyChecked if any(values) else QtCore.Qt.CheckState.Unchecked)
                     self.bulk_row.setCheckState(column,state)
@@ -1586,7 +1644,7 @@ class Panel(QtWidgets.QWidget):
             added, updated = dialog.apply()
         self.refresh()
         self.message.setText(
-            f'Imported {len(added)} new shot(s)' + (f', updated {len(updated)} description(s)' if updated else '') + ' from CSV.'
+            f'Imported {len(added)} new shot(s)' + (f', updated {len(updated)} existing shot(s)' if updated else '') + ' from CSV.'
         )
 
     @guarded
@@ -1659,18 +1717,10 @@ class Panel(QtWidgets.QWidget):
                 action.triggered.connect(lambda checked=False, val=st, sid=shot_id: self._set_shot_status(sid, val))
             menu.exec(QtGui.QCursor.pos())
 
+    @guarded
     def _set_shot_status(self, shot_id, new_status):
-        root = self.root()
-        project = h.load(root)
-        shot = project.find_shot(shot_id)
-        if shot is None:
-            return
-        if shot.status != new_status:
-            with hou.undos.group('Change SoulShot workflow status'):
-                shot.status = new_status
-                h.save(root, project)
-            h.notify()
-            self.refresh()
+        h.set_shot_status(self.root(), shot_id, new_status)
+        self.refresh()
 
     @guarded
     def export_fbx_cameras(self):

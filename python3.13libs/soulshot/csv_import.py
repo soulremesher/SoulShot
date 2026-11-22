@@ -8,11 +8,14 @@ from .model import Shot, slug
 
 _CONTROL_CHAR_RE = re.compile(r'[\x00-\x08\x0b-\x1f]')
 _SHOT_CODE_RE = re.compile(r'^(?:shot[\s_-]*|sh[\s_-]*)?0*(\d+)(?:[\s_-]*([A-Za-z]+))?$', re.IGNORECASE)
+DEFAULT_SHOT_DURATION = 100
 
 _SHOT_HEADERS = frozenset({
     'shot #', 'shot#', 'shot', 'shot number', 'shot_number',
     'shot no', 'shot no.', 'shot name', 'shot_name', 'shot id', 'shot_id',
 })
+_MERGED_PARTS_HEADERS = frozenset({'merged parts', 'merged_parts', 'parts', 'source shots', 'source_shots'})
+_FRAMES_HEADERS = frozenset({'frames', 'frame count', 'frame_count', 'duration frames', 'duration_frames', 'frame duration', 'frame_duration'})
 _CONTINUOUS_HEADERS = frozenset({'continuous', 'cont', 'cont.', 'is continuous', 'linked'})
 _DESC_HEADERS = frozenset({'description', 'desc', 'desc.', 'action', 'notes', 'shot description', 'summary'})
 _SCENE_HEADERS = frozenset({'scene', 'scene #', 'scene#', 'scene number', 'scene_number'})
@@ -26,6 +29,7 @@ class ImportedShot:
     source_shots: tuple[str, ...]
     description: str
     continuous_count: int
+    duration: int | None = None
     scene: str = ''
     scene_title: str = ''
 
@@ -92,8 +96,29 @@ def _find_column(normalized_headers, candidates):
     return None
 
 
+def _parse_frames(raw_value, line_no):
+    text = _clean_text(raw_value)
+    if not text:
+        return None
+    try:
+        numeric = float(text)
+    except ValueError:
+        raise ValueError(f'Row {line_no}: Frames must be a positive integer (got {raw_value!r}).')
+    if not numeric.is_integer() or int(numeric) < 1:
+        raise ValueError(f'Row {line_no}: Frames must be a positive integer (got {raw_value!r}).')
+    return int(numeric)
+
+
+def _parse_merged_parts(raw_value, fallback_shot):
+    text = _clean_text(raw_value)
+    if not text:
+        return [fallback_shot]
+    parts = [part.strip() for part in text.split('+') if part.strip()]
+    return parts or [fallback_shot]
+
+
 def parse_csv_text(text, source=''):
-    """Parse SoulStory CSV text, grouping continuous shot parts into single SoulShot entries."""
+    """Parse SoulStory CSV text, supporting pre-merged timing sheets and legacy continuous rows."""
     clean = (text or '').lstrip('\ufeff')
     if not clean.strip():
         raise ValueError('CSV file is empty.')
@@ -107,6 +132,8 @@ def parse_csv_text(text, source=''):
     shot_col = _find_column(headers, _SHOT_HEADERS)
     if shot_col is None:
         raise ValueError('CSV must include a "Shot #" (or "Shot") column.')
+    merged_col = _find_column(headers, _MERGED_PARTS_HEADERS)
+    frames_col = _find_column(headers, _FRAMES_HEADERS)
     cont_col = _find_column(headers, _CONTINUOUS_HEADERS)
     desc_col = _find_column(headers, _DESC_HEADERS)
     scene_col = _find_column(headers, _SCENE_HEADERS)
@@ -127,6 +154,8 @@ def parse_csv_text(text, source=''):
         raw_shot = _clean_text(cell(shot_col))
         if not raw_shot:
             raise ValueError(f'Row {line_no}: missing value in Shot column.')
+        frames_val = _parse_frames(cell(frames_col), line_no) if frames_col is not None else None
+        parts = _parse_merged_parts(cell(merged_col), raw_shot) if merged_col is not None else [raw_shot]
         raw_cont = _clean_text(cell(cont_col)).casefold()
         is_continuous = raw_cont in _TRUTHY
         desc = _clean_text(cell(desc_col))
@@ -145,17 +174,20 @@ def parse_csv_text(text, source=''):
                 )
                 groups.append({
                     'name': canonical,
-                    'sources': [raw_shot],
+                    'sources': list(parts),
                     'descriptions': [desc] if desc else [],
+                    'duration': frames_val,
                     'scene': scene_val,
                     'scene_title': title_val,
                 })
                 seen_names[canonical.casefold()] = line_no
             else:
                 current = groups[-1]
-                current['sources'].append(raw_shot)
+                current['sources'].extend(parts)
                 if desc:
                     current['descriptions'].append(desc)
+                if frames_val is not None:
+                    current['duration'] = (current['duration'] or 0) + frames_val
                 if not current['scene'] and scene_val:
                     current['scene'] = scene_val
                 if not current['scene_title'] and title_val:
@@ -171,8 +203,9 @@ def parse_csv_text(text, source=''):
         seen_names[key] = line_no
         groups.append({
             'name': canonical,
-            'sources': [raw_shot],
+            'sources': list(parts),
             'descriptions': [desc] if desc else [],
+            'duration': frames_val,
             'scene': scene_val,
             'scene_title': title_val,
         })
@@ -190,6 +223,7 @@ def parse_csv_text(text, source=''):
             source_shots=tuple(g['sources']),
             description='\n'.join(g['descriptions']),
             continuous_count=len(g['sources']),
+            duration=g['duration'],
             scene=g['scene'],
             scene_title=g['scene_title'],
         )
@@ -218,8 +252,9 @@ def parse_csv(path):
     return parse_csv_text(text, source=str(file_path))
 
 
-def build_import_plan(project, parsed, selected_names=None, update_existing_descriptions=True):
-    """Prepare new Shot objects and description updates against an existing Project."""
+def build_import_plan(project, parsed, selected_names=None, update_existing_descriptions=True, update_existing_durations=None):
+    """Prepare new Shot objects and description/duration updates against an existing Project."""
+    update_dur = update_existing_descriptions if update_existing_durations is None else update_existing_durations
     selected_keys = None if selected_names is None else {n.casefold() for n in selected_names}
     existing_by_name = {}
     existing_by_slug = {}
@@ -229,6 +264,7 @@ def build_import_plan(project, parsed, selected_names=None, update_existing_desc
 
     new_shots = []
     description_updates = {}
+    duration_updates = {}
     skipped = []
     seen_new_slugs = set()
 
@@ -238,19 +274,24 @@ def build_import_plan(project, parsed, selected_names=None, update_existing_desc
         shot_key = slug(entry.name).casefold()
         match = existing_by_name.get(entry.name.casefold()) or existing_by_slug.get(shot_key)
         if match is not None:
-            if update_existing_descriptions and entry.description and match.description != entry.description:
+            desc_changed = bool(update_existing_descriptions and entry.description and match.description != entry.description)
+            dur_changed = bool(update_dur and entry.duration is not None and match.duration != entry.duration)
+            if desc_changed:
                 description_updates[match.id] = entry.description
-            else:
+            if dur_changed:
+                duration_updates[match.id] = entry.duration
+            if not desc_changed and not dur_changed:
                 skipped.append(entry.name)
             continue
         if shot_key in seen_new_slugs:
             raise ValueError(f"Imported shot name '{entry.name}' conflicts with another shot in the CSV.")
         seen_new_slugs.add(shot_key)
+        duration = entry.duration if entry.duration is not None else DEFAULT_SHOT_DURATION
         new_shots.append(
             Shot(
                 name=entry.name,
                 start=project.start,
-                duration=100,
+                duration=duration,
                 status='Pending',
                 description=entry.description,
                 render_enabled=True,
@@ -258,23 +299,29 @@ def build_import_plan(project, parsed, selected_names=None, update_existing_desc
                 preview_enabled=True,
             )
         )
-    return new_shots, description_updates, skipped
+    return new_shots, description_updates, duration_updates, skipped
 
 
-def apply_import_plan(root, parsed, selected_names=None, update_existing_descriptions=True):
+def apply_import_plan(root, parsed, selected_names=None, update_existing_descriptions=True, update_existing_durations=None):
     """Apply the selected CSV shots to the Houdini scene in one atomic undoable batch."""
     from . import houdini as h
     project = h.load(root)
-    new_shots, description_updates, _ = build_import_plan(
+    new_shots, description_updates, duration_updates, _ = build_import_plan(
         project,
         parsed,
         selected_names=selected_names,
         update_existing_descriptions=update_existing_descriptions,
+        update_existing_durations=update_existing_durations,
     )
-    return h.add_shots(root, new_shots, description_updates=description_updates)
+    return h.add_shots(
+        root,
+        new_shots,
+        description_updates=description_updates,
+        duration_updates=duration_updates,
+    )
 
 
-def import_csv(root, path, selected_names=None, update_existing_descriptions=True):
+def import_csv(root, path, selected_names=None, update_existing_descriptions=True, update_existing_durations=None):
     """Convenience API: parse a CSV file on disk and populate the SoulShot scene."""
     parsed = parse_csv(path)
     return apply_import_plan(
@@ -282,4 +329,5 @@ def import_csv(root, path, selected_names=None, update_existing_descriptions=Tru
         parsed,
         selected_names=selected_names,
         update_existing_descriptions=update_existing_descriptions,
+        update_existing_durations=update_existing_durations,
     )

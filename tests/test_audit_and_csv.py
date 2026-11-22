@@ -48,6 +48,22 @@ SAMPLE_SOULSTORY_CSV = (
     "SC 01,EXT. MAGAZIN - PREZENT - DAY,12,No,Medium Shot,\"Two-Shot, Master\",,Static,The girl looking at her dad holding a huge salt sack on his shoulder.\r\n"
 )
 
+SAMPLE_TIMING_CSV = (
+    "Shot Code,Scene,Shot #,Merged Parts,Duration (s),Frames,FPS,Start Frame,End Frame,Timeline Start Frame,Timeline End Frame,Size / Lens,Shot Types,Movement,Description\r\n"
+    "SC01_SH001,SC 01,1,1,3.250,78,24,1001,1078,0,78,WS \u00b7 35mm,Establishing,Static,Salt slowly falling from the sky. Cloudy overcast day. Cold and unsaturated look.\r\n"
+    "SC01_SH002,SC 01,2,2A + 2B,5.750,138,24,1001,1138,78,216,MCU \u00b7 24mm,Ground Level,Static,\"2A: Salt falling on the ground, piling up. The little girl\u2019s foot stomps on the ground.\"\r\n"
+    "SC01_SH003,SC 01,3,3,3.000,72,24,1001,1072,216,288,MS \u00b7 50mm,Eye-Level,Track / Truck,The toy pig bounces up and down as the girl hops around with it in her arms.\r\n"
+    "SC01_SH004,SC 01,4,4,3.000,72,24,1001,1072,288,360,WS \u00b7 24mm,Master,Static,\"The girl stops in front of the door, ending her hopping abruptly. Has a large smile on her face. The dead rose is seen in the FG.\"\r\n"
+    "SC01_SH005,SC 01,5,5,3.000,72,24,1001,1072,360,432,MS \u00b7 50mm,High Angle,Static,\"Tilts her head, looking at the door, in a cute and playful way.\"\r\n"
+    "SC01_SH006,SC 01,6,6,3.000,72,24,1001,1072,432,504,MCU,POV,Track / Truck,Grabs the handle and tries opening the door. Nothing.\r\n"
+    "SC01_SH007,SC 01,7,7A + 7B,6.000,144,24,1001,1144,504,648,MS,Low Angle,Static,7A: She lets go of the pig at her feet and goes in for the door handle. | 7B: Tries even harder. Nothing\r\n"
+    "SC01_SH008,SC 01,8,8A + 8B,6.000,144,24,1001,1144,648,792,MS,High Angle,Static,\"8A: Steps back, giving up. The smile slowly fades. A bright light starts shining onto her face. She looks down. Its the pig.\"\r\n"
+    "SC01_SH009,SC 01,9,9,3.000,72,24,1001,1072,792,864,MCU,POV,Tilt,\"Picks up the pig and holds it up at eye level, looking at it.\"\r\n"
+    "SC01_SH010,SC 01,10,10A + 10B,6.000,144,24,1001,1144,864,1008,Medium Shot,Reaction,Static,10A: She is amazed by it. | 10B: As she looks at it a sudden wind blows making her turn her head to the right\r\n"
+    "SC01_SH011,SC 01,11,11,3.000,72,24,1001,1072,1008,1080,CU,Eye-Level,Static,A growing smile appears on her face slowly.\r\n"
+    "SC01_SH012,SC 01,12,12,3.000,72,24,1001,1072,1080,1152,Medium Shot,\"Two-Shot, Master\",Static,The girl looking at her dad holding a huge salt sack on his shoulder."
+)
+
 
 class SoulStoryCSVTests(FlatGraphTests):
     def test_parses_sample_soulstory_csv_grouping_and_descriptions(self):
@@ -104,6 +120,79 @@ class SoulStoryCSVTests(FlatGraphTests):
             cp_parsed = csv_import.parse_csv(cp_path)
             self.assertEqual(cp_parsed.shots[0].name, 'Shot_01_A')
             self.assertIn('Caf', cp_parsed.shots[0].description)
+
+        for bad_frames in ('0', '-10', 'abc', '12.5'):
+            with self.assertRaisesRegex(ValueError, 'Frames'):
+                csv_import.parse_csv_text(f"Shot #,Frames,Description\n1,{bad_frames},Bad\n")
+
+    def test_parses_premerged_timing_csv_with_frames_and_merged_parts(self):
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as tmp:
+            path = Path(tmp) / 'NEVER ENDING STORY_SC01_Timing_24fps.csv'
+            path.write_text(SAMPLE_TIMING_CSV, encoding='utf-8')
+            parsed = csv_import.parse_csv(path)
+        self.assertEqual(parsed.scene, 'SC 01')
+        self.assertEqual(parsed.row_count, 12)
+        self.assertEqual(parsed.warnings, [])
+        self.assertEqual([s.name for s in parsed.shots], [f'Shot_{i:02d}_A' for i in range(1, 13)])
+        self.assertEqual(
+            [s.duration for s in parsed.shots],
+            [78, 138, 72, 72, 72, 72, 144, 144, 72, 144, 72, 72],
+        )
+
+        by_name = {s.name: s for s in parsed.shots}
+        self.assertEqual(by_name['Shot_01_A'].source_shots, ('1',))
+        self.assertEqual(by_name['Shot_01_A'].continuous_count, 1)
+        self.assertEqual(by_name['Shot_02_A'].source_shots, ('2A', '2B'))
+        self.assertEqual(by_name['Shot_02_A'].continuous_count, 2)
+        self.assertEqual(
+            by_name['Shot_02_A'].description,
+            '2A: Salt falling on the ground, piling up. The little girl\u2019s foot stomps on the ground.',
+        )
+        self.assertEqual(by_name['Shot_07_A'].source_shots, ('7A', '7B'))
+        self.assertEqual(
+            by_name['Shot_07_A'].description,
+            '7A: She lets go of the pig at her feet and goes in for the door handle. | 7B: Tries even harder. Nothing',
+        )
+
+    def test_import_timing_csv_sets_and_updates_frame_durations(self):
+        root = self.create()
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as tmp:
+            path = Path(tmp) / 'sc01_timing.csv'
+            path.write_text(SAMPLE_TIMING_CSV, encoding='utf-8')
+            added, updated = csv_import.import_csv(root, path)
+
+        project = h.load(root)
+        self.assertEqual(len(project.shots), 12)
+        self.assertEqual(len(added), 11)
+        self.assertEqual(len(updated), 1)
+        shot1 = project.shots[0]
+        self.assertEqual(shot1.duration, 78)
+        self.assertIn('Salt slowly falling', shot1.description)
+        self.assertEqual(
+            tuple(int(v) for v in h.tagged(root, 'render:' + shot1.id).parmTuple('f').eval()),
+            (1001, 1078, 1),
+        )
+        shot2 = next(s for s in project.shots if s.name == 'Shot_02_A')
+        self.assertEqual(shot2.duration, 138)
+        self.assertTrue(shot2.description.startswith('2A:'))
+        shot7 = next(s for s in project.shots if s.name == 'Shot_07_A')
+        self.assertEqual(shot7.duration, 144)
+        self.assertIn('7B: Tries even harder', shot7.description)
+
+        # Updating with update_existing_durations=False preserves existing duration
+        edited_csv = "Shot #,Frames,Description\n1,90,Updated desc only\n"
+        parsed_edited = csv_import.parse_csv_text(edited_csv)
+        added2, updated2 = csv_import.apply_import_plan(
+            root,
+            parsed_edited,
+            update_existing_descriptions=True,
+            update_existing_durations=False,
+        )
+        self.assertEqual(added2, [])
+        self.assertEqual(updated2, [shot1.id])
+        reloaded = h.load(root).shot(shot1.id)
+        self.assertEqual(reloaded.duration, 78)
+        self.assertEqual(reloaded.description, 'Updated desc only')
 
     def test_import_csv_populates_scene_with_defaults_and_rolls_back_on_error(self):
         root = self.create()
@@ -167,10 +256,11 @@ class AuditAndUIQtRegressionTests(FlatGraphTests):
         parsed = csv_import.parse_csv_text(SAMPLE_SOULSTORY_CSV)
         dlg = ui.CSVImportDialog(panel, root, parsed)
         self.assertEqual(dlg.table.topLevelItemCount(), 12)
-        self.assertEqual(dlg.table.topLevelItem(0).text(2), 'Update description')
-        self.assertEqual(dlg.table.topLevelItem(1).text(2), 'Create (100f, Pending)')
+        self.assertEqual(dlg.table.topLevelItem(0).text(2), '100 (default)')
+        self.assertEqual(dlg.table.topLevelItem(0).text(3), 'Update description')
+        self.assertEqual(dlg.table.topLevelItem(1).text(3), 'Create (100f, Pending)')
         dlg.update_existing.setChecked(False)
-        self.assertEqual(dlg.table.topLevelItem(0).text(2), 'Skip (exists)')
+        self.assertEqual(dlg.table.topLevelItem(0).text(3), 'Skip (exists)')
         dlg.update_existing.setChecked(True)
         added, updated = dlg.apply()
         self.assertEqual(len(added), 11)
@@ -183,6 +273,22 @@ class AuditAndUIQtRegressionTests(FlatGraphTests):
              patch('soulshot.ui.DescriptionDialog.text', return_value='Updated line 1\nLine 2'):
             panel.edit_cell(row1, ui.DESCRIPTION_COLUMN)
         self.assertEqual(h.load(root).shots[0].description, 'Updated line 1\nLine 2')
+
+    def test_timing_csv_import_dialog(self):
+        root = self.create()
+        panel = ui.Panel()
+        parsed_timing = csv_import.parse_csv_text(SAMPLE_TIMING_CSV)
+        dlg_timing = ui.CSVImportDialog(panel, root, parsed_timing)
+        self.assertEqual(dlg_timing.table.topLevelItemCount(), 12)
+        self.assertEqual(dlg_timing.table.topLevelItem(0).text(2), '78')
+        self.assertEqual(dlg_timing.table.topLevelItem(0).text(3), 'Update (78f, description)')
+        self.assertEqual(dlg_timing.table.topLevelItem(1).text(2), '138')
+        self.assertEqual(dlg_timing.table.topLevelItem(1).text(3), 'Create (138f, Pending)')
+        added_t, updated_t = dlg_timing.apply()
+        self.assertEqual(len(added_t), 11)
+        self.assertEqual(len(updated_t), 1)
+        self.assertEqual(h.load(root).shots[0].duration, 78)
+        self.assertEqual(h.load(root).shots[1].duration, 138)
 
     def test_shot_dialog_paste_and_copy_render_fixes(self):
         root = self.create()
@@ -564,6 +670,64 @@ class AuditAndUIQtRegressionTests(FlatGraphTests):
             h.tagged(root, 'batch_render:' + shot.id).parm('roppath').unexpandedString(),
             h.tagged(root, 'render:' + shot.id).path(),
         )
+
+    def test_omitted_status_disables_queues_falls_back_active_and_toggles_visibility(self):
+        def do_activate(root_node, shot_id):
+            proj = h.load(root_node)
+            proj.active = shot_id
+            h.save(root_node, proj)
+
+        with patch.object(h, 'activate', side_effect=do_activate):
+            root = self.create()
+            shot1 = h.load(root).shots[0]
+            h.add_shot(root, Shot(name='Shot_02_A', inherit={'lighting': shot1.id}))
+            h.add_shot(root, Shot(name='Shot_03_A'))
+            h.set_queue_flags(root, [shot1.id], 'comp_enabled', True)
+            h.activate(root, shot1.id)
+
+            panel = ui.Panel()
+            panel.refresh()
+            self.assertTrue(panel.show_omitted.isHidden())
+
+            panel._set_shot_status(shot1.id, 'Omitted')
+
+            loaded = h.load(root)
+            omitted_shot = loaded.shot(shot1.id)
+            shot2 = next(s for s in loaded.shots if s.name == 'Shot_02_A')
+            shot3 = next(s for s in loaded.shots if s.name == 'Shot_03_A')
+            self.assertEqual(omitted_shot.status, 'Omitted')
+            self.assertFalse(omitted_shot.render_enabled)
+            self.assertFalse(omitted_shot.comp_enabled)
+            self.assertFalse(omitted_shot.preview_enabled)
+            # Active shot falls back to next non-omitted shot
+            self.assertEqual(loaded.active, shot2.id)
+            # Inheritance and nodes remain intact
+            self.assertEqual(shot2.inherit['lighting'], shot1.id)
+            self.assertIsNotNone(h.tagged(root, 'lighting:' + shot1.id))
+
+            # Bulk enable does not re-enable omitted shot
+            h.set_queue_flags(root, None, 'render_enabled', True)
+            self.assertFalse(h.load(root).shot(shot1.id).render_enabled)
+
+            # step_shot skips omitted shots
+            self.assertEqual(h.step_shot(root, 1).id, shot3.id)
+            self.assertEqual(h.step_shot(root, 1).id, shot2.id)
+
+            # Panel shows Omitted state, dims row, and Show omitted toggles visibility
+            panel.refresh()
+            self.assertFalse(panel.show_omitted.isHidden())
+            self.assertEqual(panel.show_omitted.text(), 'Show omitted (1)')
+            item0 = panel.table.topLevelItem(1)
+            self.assertEqual(item0.data(0, QtCore.Qt.ItemDataRole.UserRole), shot1.id)
+            self.assertTrue(bool(item0.data(0, ui.OMITTED_ROLE)))
+            self.assertFalse(item0.isHidden())
+            panel.show_omitted.setChecked(False)
+            self.assertTrue(item0.isHidden())
+            panel.show_omitted.setChecked(True)
+            self.assertFalse(item0.isHidden())
+
+            # HUD uses neutral muted color for Omitted
+            self.assertEqual(hud._status_color('Omitted'), QtGui.QColor(150, 150, 155))
 
 
 def load_tests(loader, tests, pattern):

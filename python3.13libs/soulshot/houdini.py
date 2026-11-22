@@ -6,6 +6,7 @@ import weakref
 from functools import wraps
 
 import hou
+from . import status as workflow
 from .model import Project, Shot, slug, shot_sort_key
 from .pipeline import color as section_color
 
@@ -800,11 +801,13 @@ def add_shot(root, shot, duplicate_id=None):
 
 
 @construction
-def add_shots(root, shots, description_updates=None):
-    """Atomically create multiple shots and/or update descriptions in one undo step."""
+def add_shots(root, shots, description_updates=None, duration_updates=None):
+    """Atomically create multiple shots and/or update descriptions and durations in one undo step."""
     shots_list = [copy.deepcopy(s) for s in shots]
     updates = dict(description_updates or {})
-    if not shots_list and not updates:
+    dur_updates = dict(duration_updates or {})
+    updated_ids = list(dict.fromkeys([*updates.keys(), *dur_updates.keys()]))
+    if not shots_list and not updated_ids:
         return ([], [])
     from .sections import upgrade, reorder
     upgrade(root)
@@ -813,6 +816,8 @@ def add_shots(root, shots, description_updates=None):
     old_active = project.active
     for sid, text in updates.items():
         project.shot(sid).description = text
+    for sid, frames in dur_updates.items():
+        project.shot(sid).duration = frames
     from . import render_pipeline
     auto_flags = []
     for shot in shots_list:
@@ -828,8 +833,12 @@ def add_shots(root, shots, description_updates=None):
     if not shots_list:
         with hou.undos.group("Import Soul Shot CSV"):
             save(root, project)
+            for sid in dur_updates:
+                update_output_parameters(root, project.shot(sid))
+            if project.active in dur_updates:
+                activate(root, project.active)
         notify()
-        return ([], list(updates.keys()))
+        return ([], updated_ids)
     old_data = root.userData(DATA)
     slots = {section: tagged(root, "switch:" + section).parm("ss_shot_ids").evalAsString()
              for section, *_ in SECTIONS}
@@ -840,6 +849,8 @@ def add_shots(root, shots, description_updates=None):
     with hou.undos.group("Import Soul Shot CSV"):
         try:
             save(root, project)
+            for sid in dur_updates:
+                update_output_parameters(root, project.shot(sid))
             base_index = len(project.shots) - len(shots_list)
             from . import autofocus, animation
             for offset, (shot, auto_cam) in enumerate(zip(shots_list, auto_flags), 1):
@@ -860,9 +871,15 @@ def add_shots(root, shots, description_updates=None):
                 activate(root, target_active)
         except Exception:
             _rollback_added_shots(root, old_data, slots, before, before_obj, new_ids)
+            if dur_updates:
+                rolled_back = _read(root)
+                for sid in dur_updates:
+                    update_output_parameters(root, rolled_back.shot(sid))
+                if old_active in dur_updates:
+                    activate(root, old_active)
             raise
     notify()
-    return (shots_list, list(updates.keys()))
+    return (shots_list, updated_ids)
 
 
 def set_range(node, start, end):
@@ -1116,15 +1133,76 @@ def author_settings(node):
 
 
 
+def _next_active_non_omitted(project, omitted_shot_id):
+    ordered = sorted(project.shots, key=shot_sort_key)
+    cur_pos = next((i for i, s in enumerate(ordered) if s.id == omitted_shot_id), 0)
+    for offset in range(1, len(ordered)):
+        cand = ordered[(cur_pos + offset) % len(ordered)]
+        if not workflow.is_omitted(cand.status):
+            return cand.id
+    return None
+
+
+def _prepare_omitted(root, project, shot):
+    """Disable all queue flags on a newly omitted shot and select fallback active shot."""
+    queue_changed = bool(shot.render_enabled or shot.comp_enabled)
+    if queue_changed:
+        from . import batch
+        from .graph import optional
+        tops = optional(root, 'topnet')
+        if tops is not None:
+            batch.assert_idle(tops)
+    shot.render_enabled = False
+    shot.comp_enabled = False
+    shot.preview_enabled = False
+    next_active = _next_active_non_omitted(project, shot.id) if project.active == shot.id else None
+    return queue_changed, next_active
+
+
+def _finish_omitted(root, queue_changed, next_active):
+    if queue_changed:
+        from . import batch
+        from .graph import optional
+        if optional(root, 'topnet') is not None:
+            batch.sync_all_shots(root)
+            batch.organize(root, synchronize=False)
+    if next_active:
+        activate(root, next_active)
+
+
+@construction
+def set_shot_status(root, shot_id, new_status):
+    """Update a shot's workflow status; omitting turns off its queues without deleting nodes."""
+    project = load(root)
+    shot = project.find_shot(shot_id)
+    if shot is None or shot.status == new_status:
+        return shot
+    omitting = workflow.is_omitted(new_status) and not workflow.is_omitted(shot.status)
+    queue_changed, next_active = (_prepare_omitted(root, project, shot) if omitting else (False, None))
+    shot.status = new_status
+    with hou.undos.group('Change SoulShot workflow status'):
+        save(root, project)
+        _finish_omitted(root, queue_changed, next_active)
+    notify()
+    return shot
+
+
 @construction
 def update_shot(root, shot):
     from dataclasses import fields
     old_shot=_read(root).shot(shot.id)
     changed={field.name for field in fields(shot) if getattr(shot,field.name)!=getattr(old_shot,field.name)}
+    omitting = workflow.is_omitted(shot.status) and not workflow.is_omitted(old_shot.status)
     if changed and changed <= {'description','status'}:
         project=load(root)
         index=next(i for i,s in enumerate(project.shots) if s.id==shot.id)
-        project.shots[index]=copy.deepcopy(shot);save(root,project);notify();return
+        updated_shot = copy.deepcopy(shot)
+        queue_changed, next_active = (_prepare_omitted(root, project, updated_shot) if omitting else (False, None))
+        project.shots[index] = updated_shot
+        with hou.undos.group('Change SoulShot workflow status' if 'status' in changed else 'Edit SoulShot description'):
+            save(root,project)
+            _finish_omitted(root, queue_changed, next_active)
+        notify();return
     from . import cameras as camera_sources
     if shot.obj_camera:
         camera_sources.validate_source(shot.obj_camera)
@@ -1142,9 +1220,10 @@ def update_shot(root, shot):
     index = next(i for i, s in enumerate(project.shots) if s.id == shot.id)
     previous = project.shots[index]
     shot = copy.deepcopy(shot)
+    queue_changed, next_active = (_prepare_omitted(root, project, shot) if omitting else (False, None))
     if shot.name != previous.name and shot.key == previous.key:
         shot.key = slug(shot.name)
-    render_fields={'overrides','width','height','pixel_aspect','render_start','render_end','render_version','comp_version','cryptomatte','description','status'}
+    render_fields={'overrides','width','height','pixel_aspect','render_start','render_end','render_version','comp_version','cryptomatte','description','status','render_enabled','comp_enabled','preview_enabled'}
     changed={field.name for field in fields(shot) if getattr(shot,field.name)!=getattr(project.shots[index],field.name)}
     if changed <= render_fields:
         from .settings_houdini import transaction
@@ -1161,6 +1240,7 @@ def update_shot(root, shot):
             has_crypto = optional(root, 'crypto:' + shot.id) is not None
             if has_crypto != had_crypto or shot.cryptomatte != previous.cryptomatte:
                 organize(root)
+            _finish_omitted(root, queue_changed, next_active)
         notify()
         return
     cameras = [n for n in managed_nodes(root) if n.userData('soulshot.auto_camera')
@@ -1225,7 +1305,9 @@ def update_shot(root, shot):
             if focus_added or shot.name != previous.name or shot.cryptomatte != previous.cryptomatte or shot.inherit != previous.inherit or shot.obj_camera != previous.obj_camera or shot.autofocus != previous.autofocus:
                 organize(root)
             publish_options(root)
-            if project.active == shot.id and changed & {'name','start','duration','handles_before','handles_after','camera','obj_camera','autofocus'}:
+            if queue_changed or next_active:
+                _finish_omitted(root, queue_changed, next_active)
+            elif project.active == shot.id and changed & {'name','start','duration','handles_before','handles_after','camera','obj_camera','autofocus'}:
                 activate(root, shot.id)
         except Exception:
             root.setUserData(DATA, old)
@@ -1280,7 +1362,9 @@ def set_queue_flags(root,ids,field,value):
     from . import batch
     tops=tagged(root,'topnet');batch.assert_idle(tops)
     project=load(root);old=root.userData(DATA)
-    shots=[shot for shot in project.shots if ids is None or shot.id in ids]
+    shots=[shot for shot in project.shots
+           if (ids is None and not (value and workflow.is_omitted(shot.status)))
+           or (ids is not None and shot.id in ids)]
     changed=[shot for shot in shots if getattr(shot,field)!=value]
     if not changed:return
     before=set(tops.children());wires={n:n.inputs() for n in before}
@@ -1495,18 +1579,28 @@ def activate(root, shot_id):
 
 
 def step_shot(root, delta):
-    """Step to previous (-1) or next (+1) shot in sequence order."""
+    """Step to previous (-1) or next (+1) shot in sequence order, skipping omitted shots when possible."""
     project = _read(root)
     if not project.shots:
         return None
-    from .model import shot_sort_key
     ordered = sorted(project.shots, key=shot_sort_key)
-    current_idx = 0
-    for idx, s in enumerate(ordered):
-        if s.id == project.active:
-            current_idx = idx
-            break
-    target = ordered[(current_idx + delta) % len(ordered)]
+    active_shots = [s for s in ordered if not workflow.is_omitted(s.status)]
+    if active_shots:
+        if any(s.id == project.active for s in active_shots):
+            current_idx = next(i for i, s in enumerate(active_shots) if s.id == project.active)
+            target = active_shots[(current_idx + delta) % len(active_shots)]
+        else:
+            cur_pos = next((i for i, s in enumerate(ordered) if s.id == project.active), 0)
+            step = 1 if delta >= 0 else -1
+            target = active_shots[0]
+            for offset in range(1, len(ordered) + 1):
+                cand = ordered[(cur_pos + offset * step) % len(ordered)]
+                if not workflow.is_omitted(cand.status):
+                    target = cand
+                    break
+    else:
+        current_idx = next((i for i, s in enumerate(ordered) if s.id == project.active), 0)
+        target = ordered[(current_idx + delta) % len(ordered)]
     activate(root, target.id)
     return target
 

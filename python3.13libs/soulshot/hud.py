@@ -10,6 +10,8 @@ _keepalive_timer = None
 
 
 def _status_color(status_text):
+    if workflow.is_omitted(status_text):
+        return QtGui.QColor(150, 150, 155)
     sec = workflow.SECTION.get(status_text, 'layout')
     rgb = theme_color(sec)
     return QtGui.QColor.fromRgbF(*rgb)

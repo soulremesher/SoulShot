@@ -41,7 +41,7 @@ SoulShot docks as a split panel with a **10-column Shot List** on the left and a
 | **Frames** | Cut frame range (`start-end`, or handle-extended range in tooltip). |
 | **Render range** | Effective inclusive render frame range. Double-click to open the **Render Range** override editor. |
 | **Duration** | Shot frame duration (`end = start + duration - 1`). |
-| **Status** | Color-coded workflow pill (`Pending`, `In Progress`, `Review`, `Complete`). Click for status menu or double-click to pick. |
+| **Status** | Color-coded workflow pill (`Pending`, `In Progress`, `Review`, `Complete`, `Omitted`). Click for status menu or double-click to pick. Setting `Omitted` turns off Render/Comp/Preview queues and falls back the active shot while keeping nodes, inheritance links, and disk outputs intact. |
 | **Description** | Compact single-line preview (full multiline text on hover). Double-click to open the multiline **Description** editor. |
 | **Render queue** | Per-shot checkbox controlling inclusion in Final **Render** queue (`All shots` master row supports tri-state bulk toggling). |
 | **Comp queue** | Per-shot checkbox controlling inclusion in Final **Comp** queue. |
@@ -55,8 +55,8 @@ SoulShot docks as a split panel with a **10-column Shot List** on the left and a
   - **Scene tools**: **Update** (migrates/repairs older graphs), **Export FBX cameras...**, **Validate scene**, **Refresh panel**.
   - **Delete Project Data**: Removes SoulShot JSON metadata only while preserving all nodes, connections, and files on disk.
 - **Shots**:
-  - **Active shot** dropdown with `<` / `>` stepping buttons.
-  - **Add shot**, **Import CSV...**, **Restore section defaults...**, **Edit shot**, and **Open output folder**.
+  - **Active shot** dropdown with `<` / `>` stepping buttons (stepping skips `Omitted` shots when active shots exist).
+  - **Add shot**, **Import CSV...**, **Restore section defaults...**, **Edit shot**, **Open output folder**, and a **Show omitted** toggle (shown when omitted shots exist).
 - **Batch**:
   - **Render mode** (`Final` or `Preview`) and **Submit Render**.
   - Live status polling of active PDG jobs or preview video assembly manifests.
@@ -74,11 +74,11 @@ SoulShot docks as a split panel with a **10-column Shot List** on the left and a
 Use **Shots → Import CSV...** to populate the active scene directly from a production CSV shot list (**1 CSV = 1 scene = 1 HIP**):
 
 - **Formats & Encodings**: Reads UTF-8 (with or without BOM) and Windows-1252 CSVs with comma (`,`), semicolon (`;`), or tab delimiters.
-- **Supported Columns**: Expects a shot number column (`Shot #` / `Shot`), plus optional `Continuous`, `Description`, `Scene`, and `Scene Title` columns.
+- **Supported Columns**: Expects a shot number column (`Shot #` / `Shot`), plus optional `Frames` (frame duration), `Merged Parts` (e.g. `2A + 2B`), `Continuous`, `Description`, `Scene`, and `Scene Title` columns.
 - **Shot Naming**: Formats SoulStory shot numbers to SoulShot conventions (`1` → `Shot_01_A`, `2A` → `Shot_02_A`, `12` → `Shot_12_A`).
-- **Continuous Shot Grouping**: Consecutive rows marked `Continuous = Yes` (such as `2A` followed by `2B`) merge into a single Houdini shot (`Shot_02_A`), joining non-empty descriptions with line breaks (`\n`).
-- **Default Population**: New shots receive SoulShot defaults (`start = scene.start`, `duration = 100`, `status = 'Pending'`, `render_enabled = True`, `comp_enabled = False`, `preview_enabled = True`).
-- **Interactive Preview Dialog**: Displays target shot names, source CSV shot numbers, planned actions (`Create`, `Update description`, or `Skip`), and combined descriptions. Existing matching shots can have their descriptions updated without altering cameras, timing, or node networks. All additions and updates apply in one atomic undoable batch.
+- **Pre-Merged & Continuous Grouping**: Supports pre-merged timing CSVs (using `Merged Parts` and `Frames` directly) as well as legacy rows marked `Continuous = Yes`, which merge into a single Houdini shot (`Shot_02_A`), joining non-empty descriptions with line breaks (`\n`) and summing `Frames` if present.
+- **Default Population**: New shots receive SoulShot defaults (`start = scene.start`, `duration` from `Frames` or `100` when absent/blank, `status = 'Pending'`, `render_enabled = True`, `comp_enabled = False`, `preview_enabled = True`).
+- **Interactive Preview Dialog**: Displays target shot names, merged/source parts, frame durations (`Frames`), planned actions (`Create`, `Update`, or `Skip`), and descriptions. Re-importing an updated CSV can update both frame durations (including ROP render ranges) and descriptions on existing shots without altering cameras, animation, lighting, overrides, or node networks. All additions and updates apply in one atomic undoable batch.
 
 ---
 
