@@ -1246,6 +1246,7 @@ class Panel(QtWidgets.QWidget):
         self.initialize_button = button('Initialize SoulShot',self.initialize_scene,scene)
         ui_style.primary(self.initialize_button,hero=True)
         self.scene_menu = button('Scene settings...',self.scene_settings,scene)
+        self.scene_menu.setMinimumHeight(max(self.initialize_button.minimumHeight(), self.initialize_button.sizeHint().height()))
         maintenance = self.maintenance = QtWidgets.QGroupBox('Scene tools')
         tools = QtWidgets.QVBoxLayout(maintenance)
         tools.setSpacing(6)
@@ -1278,6 +1279,7 @@ class Panel(QtWidgets.QWidget):
         self.table.setHeaderLabels(['Shot','Frames','Render range','Duration','Status','Description','Render queue','Comp queue','Preview','Edit'])
         self.bulk_row=QtWidgets.QTreeWidgetItem(['All shots'])
         self.bulk_row.setFlags(QtCore.Qt.ItemFlag.ItemIsEnabled | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+        self.bulk_row.setSizeHint(0,QtCore.QSize(0,34))
         self.table.addTopLevelItem(self.bulk_row)
         self.table.setItemDelegate(CenteredChecks(self.table))
         self.table.setRootIsDecorated(False)
@@ -1446,11 +1448,12 @@ class Panel(QtWidgets.QWidget):
                 except Exception:
                     ready = False
                     damaged = True
+            has_shots = bool(ready and project.shots)
             self.initialize_button.setVisible(not roots)
             self.scene_menu.setVisible(ready)
             self.maintenance.setEnabled(ready)
             self.delete_project_button.setEnabled(bool(roots))
-            self.bulk_row.setHidden(not ready)
+            self.bulk_row.setHidden(not has_shots)
             for idx in (1,2,3):
                 self.tabs.setTabEnabled(idx,ready)
             if not ready:
@@ -1465,8 +1468,7 @@ class Panel(QtWidgets.QWidget):
                 self.message.setText(h.LEGACY_SCENES_MESSAGE)
             elif not roots:
                 self.message.setText('Initialize SoulShot to add shots to this HIP. Save the HIP to keep your settings and shots.')
-            has_shots = bool(ready and project.shots)
-            for widget in (self.prev_button,self.next_button,self.edit_shot_button,
+            for widget in (self.active,self.prev_button,self.next_button,self.edit_shot_button,
                            self.restore_defaults_button,self.outputs_button,self.submit_button):
                 widget.setEnabled(has_shots)
             self.import_csv_button.setEnabled(ready)
@@ -1577,7 +1579,9 @@ class Panel(QtWidgets.QWidget):
                             item.setSelected(shot.id in selected)
                         self.active.setCurrentIndex(self.active.findData(project.active))
                         aov_warn = root.userData('soulshot.aov_warning')
-                        if omitted_count:
+                        if not project.shots:
+                            shot_count_text = 'No shots yet — use Add shot or Import / Update CSV...'
+                        elif omitted_count:
                             shot_count_text = f"{len(project.shots) - omitted_count} active / {len(project.shots)} shots ({omitted_count} omitted)"
                         else:
                             shot_count_text = f"{len(project.shots)} shots"

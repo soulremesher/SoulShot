@@ -178,11 +178,22 @@ class NavigationPie(QtWidgets.QDialog):
         painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_SourceOver)
         fh=painter.fontMetrics().height()
         icon=20*self.scale
+        single_ring = len(self.labels) == 1
         for i,label in enumerate(self.labels):
-            offset=self._directions[i]*(self.pop*self._motion[i])
-            bounds=self._paths[i].boundingRect().translated(offset).adjusted(-3,-3,3,3)
+            if single_ring:
+                bounds=self._paths[i].boundingRect().adjusted(-self.pop-3,-self.pop-3,self.pop+3,self.pop+3)
+            else:
+                offset=self._directions[i]*(self.pop*self._motion[i])
+                bounds=self._paths[i].boundingRect().translated(offset).adjusted(-3,-3,3,3)
             if not event.region().intersects(bounds.toAlignedRect()):continue
-            painter.save();painter.translate(offset)
+            painter.save()
+            if single_ring:
+                factor=1.0+(self.pop/self.outer)*self._motion[i]
+                painter.translate(self.center)
+                painter.scale(factor,factor)
+                painter.translate(-self.center)
+            else:
+                painter.translate(offset)
             fill=ui_style.mix(c['slice'],c['hover'],self._motion[i])
             painter.setPen(QtGui.QPen(c['border'],.8*self.scale));painter.setBrush(fill)
             painter.drawPath(self._paths[i])

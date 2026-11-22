@@ -774,9 +774,14 @@ class AuditAndUIQtRegressionTests(FlatGraphTests):
         self.assertEqual(len(roots), 1)
         root = roots[0]
         self.assertEqual(h.load(root).shots, [])
+        self.assertTrue(panel.bulk_row.isHidden())
+        self.assertFalse(panel.active.isEnabled())
 
         # Fix #4: box() uses harmonized theme.frame_color so Update/Organize keep colors consistent
         h.add_shot(root, Shot(name='Shot_01_A'))
+        panel.refresh()
+        self.assertFalse(panel.bulk_row.isHidden())
+        self.assertTrue(panel.active.isEnabled())
         h.organize(root)
         box_node = self.stage.findNetworkBox(root.name() + '__box_layout')
         self.assertIsNotNone(box_node)
@@ -798,6 +803,23 @@ class AuditAndUIQtRegressionTests(FlatGraphTests):
         self.assertTrue(mask.contains(QtCore.QPoint(130, 14)))
         overlay.close()
         parent_w.close()
+
+        # 1-slice NavigationPie scales from center rather than sliding upward
+        pie = NavigationPie(['Add Shot'], None, title='Shot Actions', icons=['add'])
+        pie.hovered = 0
+        pie._motion = [1.0]
+        img = QtGui.QImage(pie.size(), QtGui.QImage.Format.Format_ARGB32)
+        img.fill(QtCore.Qt.GlobalColor.transparent)
+        pie.render(img)
+        cx = round(pie.center.x())
+        cy = round(pie.center.y())
+        # Check outer edge symmetry along vertical center axis
+        non_empty_y = [y for y in range(img.height()) if img.pixelColor(cx, y).alpha() > 0]
+        self.assertTrue(non_empty_y)
+        top_dist = cy - min(non_empty_y)
+        bot_dist = max(non_empty_y) - cy
+        self.assertLessEqual(abs(top_dist - bot_dist), 2)
+        pie.close()
 
 
 def load_tests(loader, tests, pattern):
