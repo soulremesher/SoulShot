@@ -5,7 +5,7 @@ from dataclasses import replace
 from unittest.mock import patch, Mock
 from pathlib import Path
 from test_flat_graph import FlatGraphTests, Node
-from soulshot import houdini as h, pipeline, autofocus, batch
+from soulshot import houdini as h, pipeline, autofocus, batch, theme
 from soulshot.model import Shot, Project
 
 
@@ -214,12 +214,12 @@ class PipelineTests(FlatGraphTests):
         base_frame=self.stage.findNetworkBox(root.name()+'__box_base_lighting')
         shot_frame.setColor((0,0,0));comp_frame.setColor((0,0,0));base_frame.setColor((0,0,0))
         h.organize(root)
-        self.assertEqual(shot_frame.color,pipeline.color('lighting'))
-        self.assertEqual(base_frame.color,pipeline.color('lighting'))
-        self.assertEqual(comp_frame.color,pipeline.color('comp'))
+        self.assertEqual(shot_frame.color,theme.frame_color('lighting'))
+        self.assertEqual(base_frame.color,theme.frame_color('lighting'))
+        self.assertEqual(comp_frame.color,theme.frame_color('comp'))
         for frame,key in ((shot_frame,'lighting'),(base_frame,'lighting'),(comp_frame,'comp')):
             label=self.stage.findStickyNote(frame.name()+'__label')
-            expected=pipeline.color(key)
+            expected=theme.frame_color(key)
             self.assertEqual(label.color,expected)
         self.assertEqual(pipeline.accent('Lighting'),pipeline.color('lighting'))
         self.assertEqual(pipeline.accent('Comp'),pipeline.color('comp'))

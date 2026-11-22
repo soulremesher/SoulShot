@@ -259,9 +259,11 @@ class AuditAndUIQtRegressionTests(FlatGraphTests):
         self.assertEqual(dlg.table.topLevelItem(0).text(2), '100 (default)')
         self.assertEqual(dlg.table.topLevelItem(0).text(3), 'Update description')
         self.assertEqual(dlg.table.topLevelItem(1).text(3), 'Create (100f, Pending)')
-        dlg.update_existing.setChecked(False)
+        self.assertEqual(dlg.import_btn.text(), 'Import & Update')
+        dlg.update_descriptions.setChecked(False)
         self.assertEqual(dlg.table.topLevelItem(0).text(3), 'Skip (exists)')
-        dlg.update_existing.setChecked(True)
+        self.assertEqual(dlg.import_btn.text(), 'Import Shots')
+        dlg.update_descriptions.setChecked(True)
         added, updated = dlg.apply()
         self.assertEqual(len(added), 11)
         self.assertEqual(len(updated), 1)
@@ -280,15 +282,33 @@ class AuditAndUIQtRegressionTests(FlatGraphTests):
         parsed_timing = csv_import.parse_csv_text(SAMPLE_TIMING_CSV)
         dlg_timing = ui.CSVImportDialog(panel, root, parsed_timing)
         self.assertEqual(dlg_timing.table.topLevelItemCount(), 12)
-        self.assertEqual(dlg_timing.table.topLevelItem(0).text(2), '78')
-        self.assertEqual(dlg_timing.table.topLevelItem(0).text(3), 'Update (78f, description)')
+        self.assertEqual(dlg_timing.table.topLevelItem(0).text(2), '100 \u2192 78')
+        self.assertEqual(dlg_timing.table.topLevelItem(0).text(3), 'Update (100f \u2192 78f, desc)')
+        self.assertIn('Current:', dlg_timing.table.topLevelItem(0).toolTip(4))
+        self.assertIn('New:', dlg_timing.table.topLevelItem(0).toolTip(4))
         self.assertEqual(dlg_timing.table.topLevelItem(1).text(2), '138')
         self.assertEqual(dlg_timing.table.topLevelItem(1).text(3), 'Create (138f, Pending)')
+        self.assertEqual(dlg_timing.import_btn.text(), 'Import & Update')
+
+        dlg_timing.update_durations.setChecked(False)
+        self.assertEqual(dlg_timing.table.topLevelItem(0).text(2), '78')
+        self.assertEqual(dlg_timing.table.topLevelItem(0).text(3), 'Update description')
+        dlg_timing.update_durations.setChecked(True)
+        dlg_timing.update_descriptions.setChecked(False)
+        self.assertEqual(dlg_timing.table.topLevelItem(0).text(3), 'Update duration (100f \u2192 78f)')
+        dlg_timing.update_descriptions.setChecked(True)
+
         added_t, updated_t = dlg_timing.apply()
         self.assertEqual(len(added_t), 11)
         self.assertEqual(len(updated_t), 1)
         self.assertEqual(h.load(root).shots[0].duration, 78)
         self.assertEqual(h.load(root).shots[1].duration, 138)
+
+        # Re-importing update-only CSV shows 'Update Shots' button text
+        reimport_parsed = csv_import.parse_csv_text("Shot #,Frames,Description\n1,90,Retimed\n")
+        dlg_reimport = ui.CSVImportDialog(panel, root, reimport_parsed)
+        self.assertEqual(dlg_reimport.table.topLevelItem(0).text(2), '78 \u2192 90')
+        self.assertEqual(dlg_reimport.import_btn.text(), 'Update Shots')
 
     def test_shot_dialog_paste_and_copy_render_fixes(self):
         root = self.create()
@@ -723,11 +743,61 @@ class AuditAndUIQtRegressionTests(FlatGraphTests):
             self.assertFalse(item0.isHidden())
             panel.show_omitted.setChecked(False)
             self.assertTrue(item0.isHidden())
+            # Visible rows recalculate alternating parity when omitted rows are hidden
+            item1 = panel.table.topLevelItem(2)
+            item2 = panel.table.topLevelItem(3)
+            self.assertFalse(bool(item1.data(0, ui.ALT_ROW_ROLE)))
+            self.assertTrue(bool(item2.data(0, ui.ALT_ROW_ROLE)))
             panel.show_omitted.setChecked(True)
             self.assertFalse(item0.isHidden())
+            self.assertFalse(bool(item0.data(0, ui.ALT_ROW_ROLE)))
+            self.assertTrue(bool(item1.data(0, ui.ALT_ROW_ROLE)))
+            self.assertFalse(bool(item2.data(0, ui.ALT_ROW_ROLE)))
 
             # HUD uses neutral muted color for Omitted
             self.assertEqual(hud._status_color('Omitted'), QtGui.QColor(150, 150, 155))
+
+    def test_hud_mask_box_theme_colors_empty_init_and_removed_refresh_button(self):
+        from soulshot import theme
+
+        # Fix #5: Refresh panel button removed from Scene tools
+        panel = ui.Panel()
+        tool_buttons = [btn.text() for btn in panel.maintenance.findChildren(QtWidgets.QPushButton)]
+        self.assertNotIn('Refresh panel', tool_buttons)
+        self.assertEqual(panel.import_csv_button.text(), 'Import / Update CSV...')
+
+        # Fix #3: UI Initialize starts with 0 shots (default_shot=False)
+        with patch('soulshot.ui.SceneDialog.exec', return_value=QtWidgets.QDialog.DialogCode.Accepted), \
+             patch('soulshot.ui.SceneDialog.project', return_value=Project('DemoEmpty', '$HIP/render')):
+            panel.initialize_scene()
+        roots = h.projects()
+        self.assertEqual(len(roots), 1)
+        root = roots[0]
+        self.assertEqual(h.load(root).shots, [])
+
+        # Fix #4: box() uses harmonized theme.frame_color so Update/Organize keep colors consistent
+        h.add_shot(root, Shot(name='Shot_01_A'))
+        h.organize(root)
+        box_node = self.stage.findNetworkBox(root.name() + '__box_layout')
+        self.assertIsNotNone(box_node)
+        box_color = box_node.color() if callable(box_node.color) else box_node.color
+        box_rgb = tuple(box_color.rgb()) if hasattr(box_color, 'rgb') else tuple(box_color)
+        self.assertEqual(box_rgb, theme.frame_color('layout'))
+
+        # Fix #1: ViewportHUD applies rounded pill mask to clip corners
+        parent_w = QtWidgets.QWidget()
+        parent_w.resize(640, 360)
+        viewer = Mock()
+        viewer.pwd.return_value = self.stage
+        viewer.curViewport.return_value = None
+        overlay = hud.ViewportHUD(viewer, parent_w)
+        overlay.resize(260, 28)
+        mask = overlay.mask()
+        self.assertFalse(mask.isEmpty())
+        self.assertFalse(mask.contains(QtCore.QPoint(0, 0)))
+        self.assertTrue(mask.contains(QtCore.QPoint(130, 14)))
+        overlay.close()
+        parent_w.close()
 
 
 def load_tests(loader, tests, pattern):

@@ -386,9 +386,28 @@ def make(root, parent, types, name, role, source=None, pos=(0, 0)):
     return n
 
 
+_BOX_THEME_KEYS = {
+    'box_layout': 'layout',
+    'box_camera_anim': 'camera_anim',
+    'box_lighting': 'lighting',
+    'box_shading': 'shading',
+    'box_render': 'render',
+    'box_comp': 'comp',
+    'box_batch': 'batch',
+    'box_preview': 'preview',
+    'box_base_layout': 'layout',
+    'box_base_shading': 'shading',
+    'box_base_lighting': 'lighting',
+    'box_characters': 'camera_anim',
+}
+
+
 def box(root, name, title, color, nodes):
     if not nodes:
         return
+    if name in _BOX_THEME_KEYS:
+        from .theme import frame_color
+        color = frame_color(_BOX_THEME_KEYS[name])
     compact = name in ("box_batch", "box_preview")
     if is_flat(root):
         name = root.name() + '__' + name

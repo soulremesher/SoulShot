@@ -24,6 +24,7 @@ NOTES_COLUMN = DESCRIPTION_COLUMN
 RENDER_COLUMN, COMP_COLUMN, PREVIEW_COLUMN, EDIT_COLUMN = 6, 7, 8, 9
 ACTIVE_ROLE = int(QtCore.Qt.ItemDataRole.UserRole)+1
 OMITTED_ROLE = ACTIVE_ROLE + 1
+ALT_ROW_ROLE = OMITTED_ROLE + 1
 
 
 def guarded(fn):
@@ -97,7 +98,7 @@ class CenteredChecks(QtWidgets.QStyledItemDelegate):
             opt.backgroundBrush=QtGui.QBrush(ui_style.mix(palette.base().color(),palette.highlight().color(),.20))
         elif index.row()==0:
             opt.backgroundBrush=QtGui.QBrush(ui_style.mix(palette.base().color(),palette.text().color(),.045))
-        elif bool(opt.features & QtWidgets.QStyleOptionViewItem.ViewItemFeature.Alternate) or index.row()%2==1:
+        elif bool(index.data(ALT_ROW_ROLE)):
             alt=palette.alternateBase().color()
             if alt==palette.base().color():
                 alt=ui_style.mix(palette.base().color(),palette.text().color(),.035)
@@ -361,10 +362,14 @@ class CSVImportDialog(QtWidgets.QDialog):
         button('Select All', lambda: self._set_all(True), toolbar)
         button('Deselect All', lambda: self._set_all(False), toolbar)
         toolbar.addStretch(1)
-        self.update_existing = QtWidgets.QCheckBox('Update existing shots (duration & description)')
-        self.update_existing.setChecked(True)
-        self.update_existing.toggled.connect(self._refresh_actions)
-        toolbar.addWidget(self.update_existing)
+        self.update_durations = QtWidgets.QCheckBox('Update durations')
+        self.update_durations.setChecked(True)
+        self.update_durations.toggled.connect(self._refresh_actions)
+        toolbar.addWidget(self.update_durations)
+        self.update_descriptions = QtWidgets.QCheckBox('Update descriptions')
+        self.update_descriptions.setChecked(True)
+        self.update_descriptions.toggled.connect(self._refresh_actions)
+        toolbar.addWidget(self.update_descriptions)
         layout.addLayout(toolbar)
 
         self.table = QtWidgets.QTreeWidget()
@@ -379,18 +384,13 @@ class CSVImportDialog(QtWidgets.QDialog):
             sources_text = ' + '.join(entry.source_shots)
             if entry.continuous_count > 1:
                 sources_text += f' ({entry.continuous_count} parts)'
-            frames_text = (str(entry.duration)
-                           if entry.duration is not None
-                           else f'{csv_import.DEFAULT_SHOT_DURATION} (default)')
             desc_single = ' '.join(entry.description.splitlines())
-            item = QtWidgets.QTreeWidgetItem([entry.name, sources_text, frames_text, '', desc_single])
+            item = QtWidgets.QTreeWidgetItem([entry.name, sources_text, '', '', desc_single])
             item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(0, QtCore.Qt.CheckState.Checked)
             item.setData(0, QtCore.Qt.ItemDataRole.UserRole, entry)
             match = existing_names.get(entry.name.casefold()) or existing_slugs.get(slug(entry.name).casefold())
             item.setData(0, QtCore.Qt.ItemDataRole.UserRole + 1, match)
-            if entry.description:
-                item.setToolTip(4, ui_style.escape_tooltip(entry.description))
             self.table.addTopLevelItem(item)
             self._items.append(item)
         header = self.table.header()
@@ -430,26 +430,40 @@ class CSVImportDialog(QtWidgets.QDialog):
         create_count = 0
         update_count = 0
         skip_count = 0
-        update_flag = self.update_existing.isChecked()
+        dur_flag = self.update_durations.isChecked()
+        desc_flag = self.update_descriptions.isChecked()
         with QtCore.QSignalBlocker(self.table):
             for item in self._items:
                 checked = item.checkState(0) == QtCore.Qt.CheckState.Checked
                 entry = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
                 existing = item.data(0, QtCore.Qt.ItemDataRole.UserRole + 1)
+                default_frames = (str(entry.duration)
+                                  if entry.duration is not None
+                                  else f'{csv_import.DEFAULT_SHOT_DURATION} (default)')
                 if not checked:
+                    item.setText(2, default_frames)
                     item.setText(3, 'Excluded')
+                    item.setToolTip(4, ui_style.escape_tooltip(entry.description) if entry.description else '')
                 elif existing is None:
                     dur = entry.duration if entry.duration is not None else csv_import.DEFAULT_SHOT_DURATION
+                    item.setText(2, default_frames)
                     item.setText(3, f'Create ({dur}f, Pending)')
+                    item.setToolTip(4, ui_style.escape_tooltip(entry.description) if entry.description else '')
                     create_count += 1
                 else:
-                    desc_changed = bool(update_flag and entry.description and existing.description != entry.description)
-                    dur_changed = bool(update_flag and entry.duration is not None and existing.duration != entry.duration)
+                    desc_changed = bool(desc_flag and entry.description and existing.description != entry.description)
+                    dur_changed = bool(dur_flag and entry.duration is not None and existing.duration != entry.duration)
+                    item.setText(2, f'{existing.duration} \u2192 {entry.duration}' if dur_changed else default_frames)
+                    if desc_changed:
+                        old_desc = existing.description or '(empty)'
+                        item.setToolTip(4, ui_style.escape_tooltip(f'Current: {old_desc}\n\nNew: {entry.description}'))
+                    else:
+                        item.setToolTip(4, ui_style.escape_tooltip(entry.description) if entry.description else '')
                     if desc_changed and dur_changed:
-                        item.setText(3, f'Update ({entry.duration}f, description)')
+                        item.setText(3, f'Update ({existing.duration}f \u2192 {entry.duration}f, desc)')
                         update_count += 1
                     elif dur_changed:
-                        item.setText(3, f'Update duration ({entry.duration}f)')
+                        item.setText(3, f'Update duration ({existing.duration}f \u2192 {entry.duration}f)')
                         update_count += 1
                     elif desc_changed:
                         item.setText(3, 'Update description')
@@ -466,6 +480,12 @@ class CSVImportDialog(QtWidgets.QDialog):
         dur_note = (f'CSV Frames duration (default {csv_import.DEFAULT_SHOT_DURATION}f if blank)'
                     if has_frames else f'duration {csv_import.DEFAULT_SHOT_DURATION}')
         self.summary_label.setText(', '.join(parts) + f'. New shots start at frame {self.project.start} with {dur_note} and status Pending.')
+        if create_count > 0 and update_count > 0:
+            self.import_btn.setText('Import & Update')
+        elif update_count > 0:
+            self.import_btn.setText('Update Shots')
+        else:
+            self.import_btn.setText('Import Shots')
         self.import_btn.setEnabled((create_count + update_count) > 0)
 
     def selected_names(self):
@@ -476,13 +496,12 @@ class CSVImportDialog(QtWidgets.QDialog):
         ]
 
     def apply(self):
-        checked = self.update_existing.isChecked()
         return csv_import.apply_import_plan(
             self.root,
             self.parsed,
             selected_names=self.selected_names(),
-            update_existing_descriptions=checked,
-            update_existing_durations=checked,
+            update_existing_descriptions=self.update_descriptions.isChecked(),
+            update_existing_durations=self.update_durations.isChecked(),
         )
 
 
@@ -1233,7 +1252,6 @@ class Panel(QtWidgets.QWidget):
         button('Update',self.update_pipeline,tools)
         button('Export FBX cameras...',self.export_fbx_cameras,tools)
         button('Validate scene',self.validate,tools)
-        button('Refresh panel',self.refresh,tools)
         scene.addWidget(maintenance)
         scene.addStretch(1)
         self.delete_project_button = button('Delete Project Data',self.delete_project_data,scene)
@@ -1291,8 +1309,8 @@ class Panel(QtWidgets.QWidget):
         self.splitter.addWidget(self.table)
         add_button=button('Add shot',self.add_shot,controls)
         ui_style.primary(add_button,hero=True)
-        self.import_csv_button=button('Import CSV...',self.import_csv,controls)
-        self.import_csv_button.setToolTip('Import shots and descriptions from a SoulStory CSV shot list')
+        self.import_csv_button=button('Import / Update CSV...',self.import_csv,controls)
+        self.import_csv_button.setToolTip('Import new shots or update existing shot durations and descriptions from a CSV')
         self.restore_defaults_button=button('Restore section defaults...',self.restore_defaults,controls)
         self.edit_shot_button=button('Edit shot',self.edit_shot,controls)
         self.outputs_button=button('Open output folder',self.outputs,controls)
@@ -1477,6 +1495,7 @@ class Panel(QtWidgets.QWidget):
                         self.show_omitted.setText(f'Show omitted ({omitted_count})' if omitted_count else 'Show omitted')
                         self.show_omitted.setVisible(bool(omitted_count))
                         show_omitted = self.show_omitted.isChecked()
+                        visible_row = 0
                         for row,shot in enumerate(ordered):
                             item = items.get(shot.id)
                             if item is None:
@@ -1488,7 +1507,15 @@ class Panel(QtWidgets.QWidget):
                                 self.table.insertTopLevelItem(row+1,item)
                             retained.add(shot.id)
                             omitted = workflow.is_omitted(shot.status)
-                            item.setHidden(omitted and not show_omitted)
+                            hidden = omitted and not show_omitted
+                            item.setHidden(hidden)
+                            if not hidden:
+                                is_alt = (visible_row % 2 == 1)
+                                visible_row += 1
+                            else:
+                                is_alt = False
+                            if item.data(0, ALT_ROW_ROLE) != is_alt:
+                                for column in range(self.table.columnCount()):item.setData(column,ALT_ROW_ROLE,is_alt)
                             for column,text in enumerate((shot.name,f'{shot.start}-{shot.end}',
                                                           f'{shot.render_range[0]}-{shot.render_range[1]}',f'{shot.duration}f')):
                                 if item.text(column) != text:
@@ -1598,7 +1625,7 @@ class Panel(QtWidgets.QWidget):
             return
         with ui_style.modal(SceneDialog(self)) as dialog:
             if dialog.exec():
-                h.create_project(dialog.project())
+                h.create_project(dialog.project(), default_shot=False)
                 self.refresh()
 
     @guarded

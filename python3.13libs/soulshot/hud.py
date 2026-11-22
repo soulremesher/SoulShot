@@ -93,6 +93,7 @@ class ViewportHUD(QtWidgets.QWidget):
         if self._data:
             self._data['status_color'] = ui_style.readable(bg, _status_color(self._data['status']), 3.0)
             self._recalculate_size()
+        self._update_mask()
         self.update()
 
     def _cleanup_registry(self):
@@ -160,6 +161,28 @@ class ViewportHUD(QtWidgets.QWidget):
         max_w = max(120, parent.width() - 20) if parent is not None and isValid(parent) and parent.width() > 40 else total_w
         self._cached_width = max(min(220, max_w), min(total_w, max_w))
         self.setFixedWidth(self._cached_width)
+        self._update_mask()
+
+    def _update_mask(self):
+        if not isValid(self):
+            return
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return
+        bitmap = QtGui.QBitmap(w, h)
+        bitmap.fill(QtCore.Qt.GlobalColor.color0)
+        painter = QtGui.QPainter(bitmap)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QtCore.Qt.PenStyle.NoPen)
+        painter.setBrush(QtCore.Qt.GlobalColor.color1)
+        radius = h / 2.0
+        painter.drawRoundedRect(QtCore.QRectF(0.0, 0.0, float(w), float(h)), radius, radius)
+        painter.end()
+        self.setMask(bitmap)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_mask()
 
     def _update_position(self):
         if not isValid(self):
