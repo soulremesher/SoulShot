@@ -51,23 +51,105 @@ def readable(background, preferred, minimum=4.5):
             (background.redF(),background.greenF(),background.blueF())))
     return best
 
+def _rgba(c):
+    if c.alpha() < 255:
+        return f'rgba({c.red()},{c.green()},{c.blue()},{c.alpha()})'
+    return c.name()
+
+
+def _blend_over(fg, bg):
+    a = fg.alphaF()
+    inv = 1.0 - a
+    return QtGui.QColor(
+        round(fg.red() * a + bg.red() * inv),
+        round(fg.green() * a + bg.green() * inv),
+        round(fg.blue() * a + bg.blue() * inv),
+        255,
+    )
+
+
+def _contrast_ratio(a, b):
+    def _lum(c):
+        return sum((v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4) * w
+                   for v, w in zip((c.redF(), c.greenF(), c.blueF()), (.2126, .7152, .0722)))
+    lo, hi = sorted((_lum(a), _lum(b)))
+    return (hi + .05) / (lo + .05)
+
+
 def _host_colors(widget):
     # Read the host palette; a local stylesheet must never become its own input.
     app=QtWidgets.QApplication.instance()
     palette=app.palette() if app else QtGui.QPalette()
+    pluto_hl=None
     try:
         import hou
         main=getattr(getattr(hou,'qt',None),'mainWindow',lambda:None)()
-        if main is not None:palette=main.palette()
+        if main is not None:
+            palette=main.palette()
+            try:
+                from hutil.qt.pluto import themes as _pluto_themes
+                mgr=_pluto_themes.globalThemeManager()
+                hl=getattr(getattr(mgr,'appTheme',None),'highlight',None)
+                if hl is not None and isinstance(hl,QtGui.QColor) and hl.isValid() and hl.name() not in ('#000000','#ffffff'):
+                    pluto_hl=hl
+            except Exception:
+                pass
     except Exception:pass
     role=QtGui.QPalette.ColorRole
     values={key:palette.color(getattr(role,name)) for key,name in {
         'window':'Window','base':'Base','text':'WindowText','field_text':'Text',
         'button':'Button','button_text':'ButtonText','accent':'Highlight',
         'selected_text':'HighlightedText','border':'Mid','muted':'PlaceholderText'}.items()}
+    if pluto_hl is not None:
+        values['accent']=pluto_hl
     values['disabled']=palette.color(QtGui.QPalette.ColorGroup.Disabled,role.Text)
-    values['surface']=mix(values['window'],values['text'],.045)
-    values['hover']=mix(values['button'],values['text'],.08)
+
+    win=values['window']
+    btn=values['button']
+    acc=values['accent']
+    is_light=win.lightnessF()>0.5
+
+    # SoulStory-aligned dynamic Houdini luminance ramp
+    surface_canvas=win.darker(118 if not is_light else 105)
+    surface_panel=QtGui.QColor(win)
+    if (not is_light and btn.lightnessF()>win.lightnessF()) or (is_light and btn.lightnessF()<win.lightnessF()):
+        surface_elevated=QtGui.QColor(btn)
+    else:
+        surface_elevated=win.lighter(116) if not is_light else win.darker(108)
+
+    border_subtle=QtGui.QColor(0,0,0,28) if is_light else QtGui.QColor(255,255,255,24)
+    border_strong=QtGui.QColor(0,0,0,56) if is_light else QtGui.QColor(255,255,255,48)
+    accent_soft=QtGui.QColor(acc.red(),acc.green(),acc.blue(),56 if is_light else 72)
+    accent_border_soft=QtGui.QColor(acc.red(),acc.green(),acc.blue(),140 if is_light else 155)
+
+    values['surface_canvas']=surface_canvas
+    values['surface_panel']=surface_panel
+    values['surface_elevated']=surface_elevated
+    values['border_subtle']=border_subtle
+    values['border_strong']=border_strong
+    values['accent_soft']=accent_soft
+    values['accent_border_soft']=accent_border_soft
+
+    # Ensure readable contrast across arbitrary Houdini palettes (including dark-purple / bright themes)
+    values['text']=readable(surface_panel,values['text'],4.5)
+    if _contrast_ratio(surface_canvas,values['text'])<4.5:
+        values['text']=readable(surface_canvas,values['text'],4.5)
+    values['field_text']=readable(surface_canvas,values['field_text'],4.5)
+    values['button_text']=readable(btn,values['button_text'],4.5)
+
+    # Derive muted text with >= 3.2 contrast against both panel and canvas
+    muted=mix(surface_panel,values['text'],.65)
+    if min(_contrast_ratio(muted,surface_panel),_contrast_ratio(muted,surface_canvas))<3.2:
+        muted=mix(surface_panel,values['text'],.82)
+    values['muted']=muted
+
+    accent_soft_comp=_blend_over(accent_soft,surface_canvas)
+    values['text_on_accent_soft']=readable(accent_soft_comp,values['text'],4.5)
+
+    # Legacy keys mapped cleanly onto the unified ramp
+    values['surface']=surface_panel
+    values['hover']=surface_elevated
+    values['border']=border_subtle
     values['danger']=QtGui.QColor.fromRgbF(*theme.color('comp'))
     return values
 
@@ -84,61 +166,98 @@ def colors(widget):
 def stylesheet(widget,c):
     unit=max(1.,widget.fontMetrics().height()/15.)
     p=lambda n:max(1,round(n*unit))
-    v={k:q.name() for k,q in c.items()}
+    r_sm,r_md,r_lg=p(6),p(8),p(10)
+    v={k:_rgba(q) for k,q in c.items()}
     v['primary_text']=readable(c['accent'],c['selected_text']).name()
-    v['primary_pressed']=mix(c['accent'],c['window'],.15).name()
+    v['primary_hover']=mix(c['accent'],c['text'],.12).name()
+    v['primary_pressed']=mix(c['accent'],c['window'],.18).name()
     v['danger_text']=readable(c['window'],c['danger']).name()
-    v['danger_hover']=mix(c['button'],c['danger'],.14).name()
+    v['danger_hover']=mix(c['button'],c['danger'],.16).name()
     return f'''
     QWidget[soulshotRoot="true"] {{ background-color: {v['window']}; color: {v['text']}; }}
     QScrollArea {{ background: transparent; border: none; }}
     QScrollArea > QWidget > QWidget {{ background: transparent; }}
+    QSplitter::handle {{ background: transparent; }}
+    QScrollBar:vertical {{ background: transparent; width: 7px; margin: 2px 0; }}
+    QScrollBar::handle:vertical {{ background: {v['border_subtle']}; min-height: 24px; border-radius: 3px; }}
+    QScrollBar::handle:vertical:hover {{ background: {v['border_strong']}; }}
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; height: 0px; }}
+    QScrollBar:horizontal {{ background: transparent; height: 7px; margin: 0 2px; }}
+    QScrollBar::handle:horizontal {{ background: {v['border_subtle']}; min-width: 24px; border-radius: 3px; }}
+    QScrollBar::handle:horizontal:hover {{ background: {v['border_strong']}; }}
+    QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
+    QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; width: 0px; }}
     QTabWidget::pane {{ border: none; }}
-    QTabBar::tab {{ padding: {p(7)}px {p(11)}px; border: none;
+    QTabBar::tab {{ padding: {p(6)}px {p(12)}px; margin: 0 {p(2)}px; border: none;
         color: {v['muted']}; }}
-    QTabBar::tab:selected {{ color: {v['text']}; background: {v['surface']};
-        border-radius: {p(3)}px; }}
+    QTabBar::tab:selected {{ color: {v['text_on_accent_soft']}; background: {v['accent_soft']};
+        border-radius: {r_sm}px; }}
     QTabBar::tab:hover {{ color: {v['text']}; }}
-    QGroupBox {{ border: 1px solid {v['border']}; border-radius: {p(5)}px;
-        margin-top: {p(10)}px; padding-top: {p(8)}px; }}
-    QGroupBox::title {{ subcontrol-origin: margin; left: {p(10)}px;
-        padding: 0 {p(4)}px; }}
-    QWidget[soulshotSection="true"] {{ border: 1px solid {v['border']};
-        border-radius: {p(5)}px; background-color: {v['window']}; }}
-    QPushButton, QToolButton#soulshotEdit {{ padding: {p(5)}px {p(10)}px;
-        border: 1px solid {v['border']}; border-radius: {p(4)}px;
+    QGroupBox {{ background-color: {v['surface_panel']}; border: 1px solid {v['border_subtle']};
+        border-radius: {r_lg}px; margin-top: {p(12)}px; padding: {p(10)}px {p(10)}px {p(10)}px {p(10)}px; }}
+    QGroupBox::title {{ subcontrol-origin: margin; left: {p(12)}px;
+        padding: 0 {p(6)}px; color: {v['muted']}; font-weight: 600; }}
+    QWidget[soulshotSection="true"] {{ border: 1px solid {v['border_subtle']};
+        border-radius: {r_lg}px; background-color: {v['surface_panel']}; }}
+    QPushButton, QToolButton#soulshotEdit {{ padding: {p(5)}px {p(11)}px;
+        border: 1px solid {v['border_subtle']}; border-radius: {r_md}px;
         background-color: {v['button']}; color: {v['button_text']}; }}
     QPushButton[soulshotButton="compact"] {{ padding: {p(4)}px {p(6)}px; }}
-    QPushButton:hover, QToolButton#soulshotEdit:hover {{ background-color: {v['hover']}; }}
-    QPushButton:pressed, QToolButton#soulshotEdit:pressed {{ background-color: {v['surface']}; }}
+    QPushButton:hover, QToolButton#soulshotEdit:hover {{
+        background-color: {v['surface_elevated']}; border-color: {v['border_strong']}; color: {v['text']}; }}
+    QPushButton:pressed, QToolButton#soulshotEdit:pressed {{ background-color: {v['surface_canvas']}; }}
     QPushButton[soulshotAction="primary"] {{ background-color: {v['accent']};
-        color: {v['primary_text']}; border-color: {v['accent']}; }}
-    QPushButton[soulshotAction="primary"]:hover {{ background-color: {mix(c['accent'],c['text'],.08).name()}; }}
+        color: {v['primary_text']}; border-color: {v['accent']}; font-weight: bold; }}
+    QPushButton[soulshotAction="primary"]:hover {{ background-color: {v['primary_hover']}; }}
     QPushButton[soulshotAction="primary"]:pressed {{ background-color: {v['primary_pressed']}; }}
-    QPushButton[soulshotAction="primary"]:disabled {{ background-color: {v['surface']};
-        color: {v['disabled']}; border-color: {v['border']}; }}
+    QPushButton[soulshotAction="primary"]:disabled {{ background-color: {v['surface_canvas']};
+        color: {v['disabled']}; border-color: {v['border_subtle']}; }}
     QPushButton[soulshotAction="danger"] {{ color: {v['danger_text']}; }}
     QPushButton[soulshotAction="danger"]:hover {{ background-color: {v['danger_hover']};
         border-color: {v['danger_text']}; }}
     QPushButton[soulshotAction="danger"]:disabled {{ color: {v['disabled']};
-        border-color: {v['border']}; background-color: {v['surface']}; }}
-    QPushButton:disabled, QToolButton:disabled {{ color: {v['disabled']}; background-color: {v['surface']}; }}
+        border-color: {v['border_subtle']}; background-color: {v['surface_canvas']}; }}
+    QPushButton:disabled, QToolButton:disabled {{
+        color: {v['disabled']}; background-color: {v['surface_canvas']}; border-color: {v['border_subtle']}; }}
     QPushButton:focus, QToolButton:focus {{ border-color: {v['accent']}; }}
-    QLineEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox {{ border: 1px solid {v['border']};
-        border-radius: {p(3)}px; background-color: {v['base']};
-        color: {v['field_text']}; padding: {p(3)}px; }}
+    QLineEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox {{ border: 1px solid {v['border_subtle']};
+        border-radius: {r_md}px; background-color: {v['surface_canvas']};
+        color: {v['field_text']}; padding: {p(4)}px {p(8)}px; }}
     QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
         border-color: {v['accent']}; }}
     QLineEdit:disabled, QPlainTextEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
-        color: {v['disabled']}; background-color: {v['surface']}; }}
-    QLineEdit:read-only, QPlainTextEdit:read-only {{ background-color: {v['surface']};
+        color: {v['disabled']}; background-color: {v['surface_panel']}; }}
+    QLineEdit:read-only, QPlainTextEdit:read-only {{ background-color: {v['surface_panel']};
         color: {v['muted']}; }}
-    QTreeWidget, QTableWidget, QListWidget {{ border: 1px solid {v['border']};
-        border-radius: {p(4)}px; background-color: {v['base']};
-        alternate-background-color: {v['surface']}; color: {v['field_text']};
-        selection-background-color: {v['accent']}; selection-color: {v['selected_text']}; }}
-    QHeaderView::section {{ background-color: {v['surface']}; color: {v['text']};
-        border: none; border-bottom: 1px solid {v['border']}; padding: {p(7)}px {p(8)}px; }}
+    QCheckBox {{ spacing: {p(6)}px; color: {v['text']}; background: transparent; }}
+    QCheckBox::indicator {{ width: {p(14)}px; height: {p(14)}px; border-radius: {p(3)}px;
+        border: 1px solid {v['border_strong']}; background-color: {v['surface_canvas']}; }}
+    QCheckBox::indicator:hover {{ border-color: {v['accent']}; }}
+    QCheckBox::indicator:checked {{ background-color: {v['accent']}; border-color: {v['accent']}; }}
+    QTreeWidget, QTableWidget, QListWidget {{ border: 1px solid {v['border_subtle']};
+        border-radius: {r_lg}px; background-color: {v['surface_canvas']};
+        alternate-background-color: transparent; color: {v['field_text']};
+        outline: none;
+        selection-background-color: {v['accent_soft']}; selection-color: {v['text_on_accent_soft']}; }}
+    QTreeWidget::viewport, QTableWidget::viewport, QListWidget::viewport {{
+        background-color: {v['surface_canvas']};
+        border-bottom-left-radius: {r_lg}px; border-bottom-right-radius: {r_lg}px; }}
+    QTableCornerButton::section {{ background-color: {v['surface_panel']}; border: none; }}
+    QTreeWidget::item, QTableWidget::item, QListWidget::item {{
+        padding: {p(4)}px {p(6)}px; border-radius: {r_sm}px; color: {v['field_text']}; }}
+    QTreeWidget::item:hover:!selected, QTableWidget::item:hover:!selected, QListWidget::item:hover:!selected {{
+        background-color: {v['surface_elevated']}; }}
+    QTreeWidget::item:selected, QTableWidget::item:selected, QListWidget::item:selected {{
+        background-color: {v['accent_soft']}; color: {v['text_on_accent_soft']}; }}
+    QHeaderView {{ background: transparent; border: none;
+        border-top-left-radius: {r_lg}px; border-top-right-radius: {r_lg}px; }}
+    QHeaderView::section {{ background-color: {v['surface_panel']}; color: {v['muted']};
+        font-weight: 600;
+        border: none; border-bottom: 1px solid {v['border_subtle']};
+        border-right: 1px solid {v['border_subtle']}; padding: {p(7)}px {p(8)}px; }}
+    QHeaderView::section:first {{ border-top-left-radius: {r_lg}px; }}
+    QHeaderView::section:last {{ border-top-right-radius: {r_lg}px; border-right: none; }}
     QLabel[soulshotText="secondary"] {{ color: {v['muted']}; }}
     QLabel[soulshotText="footer"] {{ color: {v['muted']}; padding-top: {p(8)}px; border: none; }}
     '''
@@ -146,11 +265,11 @@ def stylesheet(widget,c):
 def radial_colors(widget):
     """Neutral wheel surfaces share the host resolver, not section accents."""
     c=colors(widget)
-    background=c['surface']
-    return {'slice':background,'hub':mix(c['window'],c['base'],.65),
-            'border':mix(background,c['text'],.18),
+    background=c['surface_panel']
+    return {'slice':background,'hub':c['surface_canvas'],
+            'border':c['border_strong'],
             'text':readable(background,c['text']),
-            'hover':mix(background,c['text'],.06),
+            'hover':c['surface_elevated'],
             'accent':c['accent'],'disabled':c['disabled']}
 
 class ThemeBinding(QtCore.QObject):
@@ -407,27 +526,34 @@ class FolderIconEngine(QtGui.QIconEngine):
         return pixmap
 
 class MinimalTabBar(QtWidgets.QTabBar):
-    """Keep native tab interaction while omitting native focus/base line paint."""
+    """SoulStory-aligned segmented pill tab bar with live Houdini theme tokens."""
     def __init__(self,parent=None):
         super().__init__(parent);self.setDrawBase(False)
     def paintEvent(self,event):
         c=colors(self);painter=QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        radius=max(2,round(3*max(1.,self.fontMetrics().height()/15.)))
-        font=QtGui.QFont(self.font());font.setUnderline(False);font.setStrikeOut(False);painter.setFont(font)
+        radius=max(5,round(6*max(1.,self.fontMetrics().height()/15.)))
+        base_font=QtGui.QFont(self.font());base_font.setUnderline(False);base_font.setStrikeOut(False)
         for index in range(self.count()):
             rect=self.tabRect(index)
             if not event.region().intersects(rect):continue
             selected=index==self.currentIndex()
             option=QtWidgets.QStyleOptionTab();self.initStyleOption(option,index)
             hovered=bool(option.state & QtWidgets.QStyle.StateFlag.State_MouseOver)
-            if selected or hovered:
-                painter.setPen(QtCore.Qt.PenStyle.NoPen);painter.setBrush(c['surface'] if selected else c['hover'])
-                painter.drawRoundedRect(QtCore.QRectF(rect).adjusted(1,1,-1,-1),radius,radius)
+            pill=QtCore.QRectF(rect).adjusted(2,2,-2,-2)
+            if selected:
+                painter.setPen(QtGui.QPen(c['accent_border_soft'],1))
+                painter.setBrush(c['accent_soft'])
+                painter.drawRoundedRect(pill,radius,radius)
+            elif hovered:
+                painter.setPen(QtCore.Qt.PenStyle.NoPen)
+                painter.setBrush(c['surface_elevated'])
+                painter.drawRoundedRect(pill,radius,radius)
             if selected and self.hasFocus():
                 painter.setPen(QtGui.QPen(c['accent'],1));painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-                painter.drawRoundedRect(QtCore.QRectF(rect).adjusted(1.5,1.5,-1.5,-1.5),radius,radius)
-            ink=c['disabled'] if not self.isTabEnabled(index) else c['text'] if selected else c['muted']
+                painter.drawRoundedRect(pill.adjusted(0.5,0.5,-0.5,-0.5),radius,radius)
+            font=QtGui.QFont(base_font);font.setBold(selected);painter.setFont(font)
+            ink=c['disabled'] if not self.isTabEnabled(index) else c['text_on_accent_soft'] if selected else c['text'] if hovered else c['muted']
             painter.setPen(ink)
             painter.drawText(rect,QtCore.Qt.AlignmentFlag.AlignCenter,self.tabText(index))
 

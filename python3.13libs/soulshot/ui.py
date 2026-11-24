@@ -89,54 +89,60 @@ class CenteredChecks(QtWidgets.QStyledItemDelegate):
         opt=QtWidgets.QStyleOptionViewItem(option)
         self.initStyleOption(opt,index)
         opt.font.setUnderline(False);opt.font.setStrikeOut(False)
-        palette=opt.palette
-        opt.state &= ~QtWidgets.QStyle.StateFlag.State_Selected
-        opt.state &= ~QtWidgets.QStyle.StateFlag.State_HasFocus
+        c=ui_style.colors(opt.widget)
+        canvas=c['surface_canvas']
         enabled=bool(index.flags() & QtCore.Qt.ItemFlag.ItemIsEnabled)
-        color_group=QtGui.QPalette.ColorGroup.Active if enabled else QtGui.QPalette.ColorGroup.Disabled
-        if index.data(ACTIVE_ROLE):
-            opt.backgroundBrush=QtGui.QBrush(ui_style.mix(palette.base().color(),palette.highlight().color(),.20))
-        elif index.row()==0:
-            opt.backgroundBrush=QtGui.QBrush(ui_style.mix(palette.base().color(),palette.text().color(),.045))
-        elif bool(index.data(ALT_ROW_ROLE)):
-            alt=palette.alternateBase().color()
-            if alt==palette.base().color():
-                alt=ui_style.mix(palette.base().color(),palette.text().color(),.035)
-            opt.backgroundBrush=QtGui.QBrush(alt)
-        else:
-            opt.backgroundBrush=QtGui.QBrush(palette.base().color())
+        is_active=bool(index.data(ACTIVE_ROLE))
+        is_bulk=(index.row()==0)
         is_omitted=bool(index.data(OMITTED_ROLE))
-        dimmed_ink=ui_style.mix(palette.color(color_group,QtGui.QPalette.ColorRole.Text),palette.base().color(),.50)
-        if is_omitted:
-            opt.palette.setColor(QtGui.QPalette.ColorRole.Text,dimmed_ink)
+        is_alt=bool(index.data(ALT_ROW_ROLE))
+
+        painter.save()
+        painter.fillRect(opt.rect,c['surface_panel'] if is_bulk else canvas)
+        if is_active:
+            painter.fillRect(opt.rect,c['accent_soft'])
+        elif is_bulk:
+            painter.setPen(QtGui.QPen(c['border_subtle'],1))
+            painter.drawLine(opt.rect.bottomLeft(),opt.rect.bottomRight())
+        elif is_alt:
+            painter.fillRect(opt.rect,ui_style.mix(canvas,c['text'],.03))
+
+        row_bg=ui_style.mix(canvas,c['accent'],c['accent_soft'].alphaF()) if is_active else (c['surface_panel'] if is_bulk else canvas)
+        base_ink=c['text_on_accent_soft'] if is_active else c['field_text']
+        dimmed_ink=ui_style.mix(base_ink,row_bg,.50)
+        ink=c['disabled'] if not enabled else (dimmed_ink if is_omitted else base_ink)
+
         is_status=index.column()==STATUS_COLUMN and index.data(QtCore.Qt.ItemDataRole.UserRole) is not None
         is_check=index.column() in (RENDER_COLUMN,COMP_COLUMN,PREVIEW_COLUMN)
-        if is_status:opt.text=''
-        name=opt.text if index.column()==0 else None
-        if name is not None:opt.text=''
-        if is_check:
-            opt.features &= ~QtWidgets.QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator
-        style=opt.widget.style() if opt.widget else QtWidgets.QApplication.style()
-        style.drawControl(QtWidgets.QStyle.ControlElement.CE_ItemViewItem,opt,painter,opt.widget)
-        painter.save()
-        painter.setFont(opt.font)
-        if name is not None:
-            ink=dimmed_ink if is_omitted else palette.color(color_group,QtGui.QPalette.ColorRole.Text)
+        if not is_status and not is_check and index.column()!=EDIT_COLUMN and opt.text:
+            font=QtGui.QFont(opt.font)
+            if (is_active or is_bulk) and index.column()==0:
+                font.setBold(True)
+            painter.setFont(font)
             painter.setPen(ink)
-            text_rect=opt.rect.adjusted(12,0,-6,0)
-            painter.drawText(text_rect,QtCore.Qt.AlignmentFlag.AlignVCenter,
-                opt.fontMetrics.elidedText(name,QtCore.Qt.TextElideMode.ElideRight,max(0,text_rect.width())))
+            if index.column() in (1,2,3):
+                text_rect=opt.rect.adjusted(4,0,-4,0)
+                align=QtCore.Qt.AlignmentFlag.AlignCenter
+            elif index.column()==0:
+                text_rect=opt.rect.adjusted(12,0,-6,0)
+                align=QtCore.Qt.AlignmentFlag.AlignLeft|QtCore.Qt.AlignmentFlag.AlignVCenter
+            else:
+                text_rect=opt.rect.adjusted(8,0,-6,0)
+                align=QtCore.Qt.AlignmentFlag.AlignLeft|QtCore.Qt.AlignmentFlag.AlignVCenter
+            elided=QtGui.QFontMetrics(font).elidedText(opt.text,QtCore.Qt.TextElideMode.ElideRight,max(0,text_rect.width()))
+            painter.drawText(text_rect,align,elided)
         if is_check:
             rect=QtCore.QRectF(self.check_rect(option)).adjusted(.5,.5,-.5,-.5)
             state=index.data(QtCore.Qt.ItemDataRole.CheckStateRole)
             checked=state in (QtCore.Qt.CheckState.Checked.value,QtCore.Qt.CheckState.PartiallyChecked.value)
-            fill=palette.color(color_group,QtGui.QPalette.ColorRole.Highlight if checked else QtGui.QPalette.ColorRole.Base)
+            fill=c['accent'] if checked else canvas
+            border_c=c['accent'] if checked else c['border_strong']
             painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-            painter.setPen(QtGui.QPen(palette.color(color_group,QtGui.QPalette.ColorRole.Mid),1))
-            painter.setBrush(fill);painter.drawRoundedRect(rect,2,2)
+            painter.setPen(QtGui.QPen(border_c,1.1))
+            painter.setBrush(fill);painter.drawRoundedRect(rect,4.0,4.0)
             if checked:
-                ink=ui_style.readable(fill,palette.color(color_group,QtGui.QPalette.ColorRole.HighlightedText))
-                pen=QtGui.QPen(ink,1.7);pen.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
+                chk_ink=ui_style.readable(fill,c['selected_text'])
+                pen=QtGui.QPen(chk_ink,1.8);pen.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
                 painter.setPen(pen)
                 if state==QtCore.Qt.CheckState.PartiallyChecked.value:
                     painter.drawLine(rect.topLeft()+QtCore.QPointF(3,rect.height()/2),rect.topRight()+QtCore.QPointF(-3,rect.height()/2))
@@ -146,22 +152,25 @@ class CenteredChecks(QtWidgets.QStyledItemDelegate):
                     path.lineTo(rect.left()+rect.width()*.8,rect.top()+rect.height()*.28)
                     painter.drawPath(path)
         if is_status:
+            painter.setFont(opt.font)
             text=index.data(QtCore.Qt.ItemDataRole.UserRole)
             if workflow.is_omitted(text):
-                tint=palette.color(color_group,QtGui.QPalette.ColorRole.Mid)
-                fill=ui_style.mix(palette.base().color(),tint,.25)
-                ink=dimmed_ink
+                tint=c['muted']
+                fill=ui_style.mix(row_bg,tint,.18)
+                pill_border=c['border_subtle']
+                status_ink=dimmed_ink
             else:
                 tint=QtGui.QColor.fromRgbF(*theme_color(workflow.SECTION.get(text,'layout')))
-                fill=ui_style.mix(palette.base().color(),tint,.22)
-                ink=ui_style.readable(fill,tint)
+                fill=ui_style.mix(row_bg,tint,.22)
+                pill_border=QtGui.QColor(tint.red(),tint.green(),tint.blue(),95)
+                status_ink=ui_style.readable(fill,tint)
             height=min(max(22,opt.fontMetrics.height()+8),max(16,opt.rect.height()-4))
             width=min(opt.rect.width()-12,opt.fontMetrics.horizontalAdvance(text)+height+20)
             rect=QtCore.QRectF(opt.rect.left()+8,opt.rect.center().y()-height/2,width,height)
             painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-            painter.setPen(QtCore.Qt.PenStyle.NoPen);painter.setBrush(fill)
+            painter.setPen(QtGui.QPen(pill_border,1.0));painter.setBrush(fill)
             painter.drawRoundedRect(rect,height/2,height/2)
-            painter.setBrush(QtCore.Qt.BrushStyle.NoBrush);painter.setPen(QtGui.QPen(ink,1.7))
+            painter.setBrush(QtCore.Qt.BrushStyle.NoBrush);painter.setPen(QtGui.QPen(status_ink,1.7))
             cx,cy=rect.left()+height/2,rect.center().y()
             if text=='Complete':
                 path=QtGui.QPainterPath(QtCore.QPointF(cx-5,cy));path.lineTo(cx-1,cy+4);path.lineTo(cx+6,cy-4);painter.drawPath(path)
@@ -179,8 +188,8 @@ class CenteredChecks(QtWidgets.QStyledItemDelegate):
             else:painter.drawEllipse(QtCore.QPointF(cx,cy),5,5)
             painter.drawText(rect.adjusted(height,0,-8,0),QtCore.Qt.AlignmentFlag.AlignVCenter,
                              opt.fontMetrics.elidedText(text,QtCore.Qt.TextElideMode.ElideRight,max(0,int(width-height-8))))
-        if index.column()==0 and index.data(ACTIVE_ROLE):
-            painter.fillRect(QtCore.QRect(option.rect.left(),option.rect.top(),3,option.rect.height()),palette.highlight())
+        if index.column()==0 and is_active:
+            painter.fillRect(QtCore.QRect(option.rect.left(),option.rect.top(),3,option.rect.height()),c['accent'])
         painter.restore()
 
     @staticmethod
@@ -1117,11 +1126,11 @@ class DisclosureHeader(QtWidgets.QAbstractButton):
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         colors=ui_style.colors(self)
         color=colors['text']
-        radius=max(3,round(4*max(1.,self.fontMetrics().height()/15.)))
-        painter.setPen(QtCore.Qt.PenStyle.NoPen)
-        painter.setBrush(colors['hover'] if self.underMouse() else colors['surface'])
-        painter.drawRoundedRect(self.rect().adjusted(1,1,-1,-1),radius,radius)
-        painter.setPen(QtCore.Qt.PenStyle.NoPen);painter.setBrush(color)
+        radius=max(6,round(8*max(1.,self.fontMetrics().height()/15.)))
+        painter.setPen(QtGui.QPen(colors['accent'] if self.hasFocus() else colors['border_subtle'],1))
+        painter.setBrush(colors['surface_elevated'] if self.underMouse() else colors['surface_panel'])
+        painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(1,1,-1,-1),radius,radius)
+        painter.setPen(QtCore.Qt.PenStyle.NoPen);painter.setBrush(colors['muted'])
         cy=self.height()/2
         x=self.width()-18
         if self.isChecked():points=[(x,cy-2),(x+8,cy-2),(x+4,cy+3)]
@@ -1130,9 +1139,6 @@ class DisclosureHeader(QtWidgets.QAbstractButton):
         ui_style.section_glyph(painter,QtCore.QRectF(11,cy-7,14,14),self.text(),color)
         painter.setPen(color)
         painter.drawText(self.rect().adjusted(34,0,-28,0),QtCore.Qt.AlignmentFlag.AlignLeft|QtCore.Qt.AlignmentFlag.AlignVCenter,self.text())
-        if self.hasFocus():
-            painter.setPen(QtGui.QPen(colors['accent'],1));painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(1.5,1.5,-1.5,-1.5),radius,radius)
 
 
 class DisclosureSection(QtWidgets.QWidget):
