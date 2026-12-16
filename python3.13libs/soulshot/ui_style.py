@@ -109,24 +109,28 @@ def _host_colors(widget):
     acc=values['accent']
     is_light=win.lightnessF()>0.5
 
-    # SoulStory-aligned dynamic Houdini luminance ramp
+    # SoulStory-aligned dynamic Houdini 4-tier luminance ramp
     surface_canvas=win.darker(118 if not is_light else 105)
     surface_panel=QtGui.QColor(win)
     if (not is_light and btn.lightnessF()>win.lightnessF()) or (is_light and btn.lightnessF()<win.lightnessF()):
         surface_elevated=QtGui.QColor(btn)
     else:
         surface_elevated=win.lighter(116) if not is_light else win.darker(108)
+    surface_hover=surface_elevated.darker(106) if is_light else surface_elevated.lighter(110)
 
     border_subtle=QtGui.QColor(0,0,0,28) if is_light else QtGui.QColor(255,255,255,24)
     border_strong=QtGui.QColor(0,0,0,56) if is_light else QtGui.QColor(255,255,255,48)
+    surface_top_edge=QtGui.QColor(255,255,255,90) if is_light else QtGui.QColor(255,255,255,20)
     accent_soft=QtGui.QColor(acc.red(),acc.green(),acc.blue(),56 if is_light else 72)
     accent_border_soft=QtGui.QColor(acc.red(),acc.green(),acc.blue(),140 if is_light else 155)
 
     values['surface_canvas']=surface_canvas
     values['surface_panel']=surface_panel
     values['surface_elevated']=surface_elevated
+    values['surface_hover']=surface_hover
     values['border_subtle']=border_subtle
     values['border_strong']=border_strong
+    values['surface_top_edge']=surface_top_edge
     values['accent_soft']=accent_soft
     values['accent_border_soft']=accent_border_soft
 
@@ -135,11 +139,19 @@ def _host_colors(widget):
     if _contrast_ratio(surface_canvas,values['text'])<4.5:
         values['text']=readable(surface_canvas,values['text'],4.5)
     values['field_text']=readable(surface_canvas,values['field_text'],4.5)
-    values['button_text']=readable(btn,values['button_text'],4.5)
+    values['button_text']=readable(surface_elevated,values['button_text'],4.5)
 
-    # Derive muted text with >= 3.2 contrast against both panel and canvas
+    # High-contrast inverted pill tokens (SoulStory DESIGN.MD v2.0)
+    contrast_pill_bg=QtGui.QColor(values['text'])
+    contrast_pill_fg=readable(contrast_pill_bg,surface_canvas,7.0)
+    contrast_pill_hover=mix(contrast_pill_bg,surface_panel,.12)
+    values['contrast_pill_bg']=contrast_pill_bg
+    values['contrast_pill_fg']=contrast_pill_fg
+    values['contrast_pill_hover']=contrast_pill_hover
+
+    # Derive muted text targeting >= 4.5 contrast against both panel and canvas
     muted=mix(surface_panel,values['text'],.65)
-    if min(_contrast_ratio(muted,surface_panel),_contrast_ratio(muted,surface_canvas))<3.2:
+    if min(_contrast_ratio(muted,surface_panel),_contrast_ratio(muted,surface_canvas))<4.5:
         muted=mix(surface_panel,values['text'],.82)
     values['muted']=muted
 
@@ -148,7 +160,7 @@ def _host_colors(widget):
 
     # Legacy keys mapped cleanly onto the unified ramp
     values['surface']=surface_panel
-    values['hover']=surface_elevated
+    values['hover']=surface_hover
     values['border']=border_subtle
     values['danger']=QtGui.QColor.fromRgbF(*theme.color('comp'))
     return values
@@ -166,7 +178,7 @@ def colors(widget):
 def stylesheet(widget,c):
     unit=max(1.,widget.fontMetrics().height()/15.)
     p=lambda n:max(1,round(n*unit))
-    r_sm,r_md,r_lg=p(6),p(8),p(10)
+    r_sm,r_md,r_lg,r_pill=p(6),p(10),p(14),p(13)
     v={k:_rgba(q) for k,q in c.items()}
     v['primary_text']=readable(c['accent'],c['selected_text']).name()
     v['primary_hover']=mix(c['accent'],c['text'],.12).name()
@@ -189,31 +201,41 @@ def stylesheet(widget,c):
     QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
     QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; width: 0px; }}
     QTabWidget::pane {{ border: none; }}
-    QTabBar::tab {{ padding: {p(6)}px {p(12)}px; margin: 0 {p(2)}px; border: none;
-        color: {v['muted']}; }}
+    QTabBar::tab {{ padding: {p(6)}px {p(14)}px; margin: 0 {p(2)}px; border: 1px solid transparent;
+        border-radius: {r_pill}px; color: {v['muted']}; }}
     QTabBar::tab:selected {{ color: {v['text_on_accent_soft']}; background: {v['accent_soft']};
-        border-radius: {r_sm}px; }}
-    QTabBar::tab:hover {{ color: {v['text']}; }}
+        border: 1px solid {v['accent_border_soft']}; border-radius: {r_pill}px; }}
+    QTabBar::tab:hover:!selected {{ color: {v['text']}; background: {v['surface_elevated']};
+        border: 1px solid {v['border_subtle']}; border-radius: {r_pill}px; }}
     QGroupBox {{ background-color: {v['surface_panel']}; border: 1px solid {v['border_subtle']};
         border-radius: {r_lg}px; margin-top: {p(12)}px; padding: {p(10)}px {p(10)}px {p(10)}px {p(10)}px; }}
-    QGroupBox::title {{ subcontrol-origin: margin; left: {p(12)}px;
+    QGroupBox::title {{ subcontrol-origin: margin; left: {p(14)}px;
         padding: 0 {p(6)}px; color: {v['muted']}; font-weight: 600; }}
     QWidget[soulshotSection="true"] {{ border: 1px solid {v['border_subtle']};
+        border-top: 1px solid {v['surface_top_edge']};
         border-radius: {r_lg}px; background-color: {v['surface_panel']}; }}
-    QPushButton, QToolButton#soulshotEdit {{ padding: {p(5)}px {p(11)}px;
-        border: 1px solid {v['border_subtle']}; border-radius: {r_md}px;
-        background-color: {v['button']}; color: {v['button_text']}; }}
-    QPushButton[soulshotButton="compact"] {{ padding: {p(4)}px {p(6)}px; }}
+    QPushButton, QToolButton#soulshotEdit {{ padding: {p(5)}px {p(14)}px;
+        border: 1px solid {v['border_subtle']}; border-radius: {r_pill}px;
+        background-color: {v['surface_elevated']}; color: {v['button_text']}; }}
+    QPushButton[soulshotButton="compact"] {{ padding: {p(4)}px {p(6)}px; border-radius: {r_pill}px; }}
     QPushButton:hover, QToolButton#soulshotEdit:hover {{
-        background-color: {v['surface_elevated']}; border-color: {v['border_strong']}; color: {v['text']}; }}
+        background-color: {v['surface_hover']}; border-color: {v['border_strong']}; color: {v['text']}; }}
     QPushButton:pressed, QToolButton#soulshotEdit:pressed {{ background-color: {v['surface_canvas']}; }}
     QPushButton[soulshotAction="primary"] {{ background-color: {v['accent']};
-        color: {v['primary_text']}; border-color: {v['accent']}; font-weight: bold; }}
+        color: {v['primary_text']}; border-color: {v['accent']}; border-radius: {r_pill}px; font-weight: bold; }}
     QPushButton[soulshotAction="primary"]:hover {{ background-color: {v['primary_hover']}; }}
     QPushButton[soulshotAction="primary"]:pressed {{ background-color: {v['primary_pressed']}; }}
     QPushButton[soulshotAction="primary"]:disabled {{ background-color: {v['surface_canvas']};
         color: {v['disabled']}; border-color: {v['border_subtle']}; }}
-    QPushButton[soulshotAction="danger"] {{ color: {v['danger_text']}; }}
+    QPushButton[soulshotAction="contrast"] {{ background-color: {v['contrast_pill_bg']};
+        color: {v['contrast_pill_fg']}; border-color: {v['contrast_pill_bg']}; border-radius: {r_pill}px; font-weight: 600; }}
+    QPushButton[soulshotAction="contrast"]:hover {{ background-color: {v['contrast_pill_hover']};
+        border-color: {v['contrast_pill_hover']}; color: {v['contrast_pill_fg']}; }}
+    QPushButton[soulshotAction="contrast"]:pressed {{ background-color: {v['surface_elevated']};
+        border-color: {v['border_strong']}; color: {v['text']}; }}
+    QPushButton[soulshotAction="contrast"]:disabled {{ background-color: {v['surface_canvas']};
+        color: {v['disabled']}; border-color: {v['border_subtle']}; }}
+    QPushButton[soulshotAction="danger"] {{ color: {v['danger_text']}; border-radius: {r_pill}px; }}
     QPushButton[soulshotAction="danger"]:hover {{ background-color: {v['danger_hover']};
         border-color: {v['danger_text']}; }}
     QPushButton[soulshotAction="danger"]:disabled {{ color: {v['disabled']};
@@ -223,7 +245,7 @@ def stylesheet(widget,c):
     QPushButton:focus, QToolButton:focus {{ border-color: {v['accent']}; }}
     QLineEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox {{ border: 1px solid {v['border_subtle']};
         border-radius: {r_md}px; background-color: {v['surface_canvas']};
-        color: {v['field_text']}; padding: {p(4)}px {p(8)}px; }}
+        color: {v['field_text']}; padding: {p(5)}px {p(10)}px; }}
     QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
         border-color: {v['accent']}; }}
     QLineEdit:disabled, QPlainTextEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
@@ -231,7 +253,7 @@ def stylesheet(widget,c):
     QLineEdit:read-only, QPlainTextEdit:read-only {{ background-color: {v['surface_panel']};
         color: {v['muted']}; }}
     QCheckBox {{ spacing: {p(6)}px; color: {v['text']}; background: transparent; }}
-    QCheckBox::indicator {{ width: {p(14)}px; height: {p(14)}px; border-radius: {p(3)}px;
+    QCheckBox::indicator {{ width: {p(14)}px; height: {p(14)}px; border-radius: {p(4)}px;
         border: 1px solid {v['border_strong']}; background-color: {v['surface_canvas']}; }}
     QCheckBox::indicator:hover {{ border-color: {v['accent']}; }}
     QCheckBox::indicator:checked {{ background-color: {v['accent']}; border-color: {v['accent']}; }}
@@ -330,6 +352,12 @@ def primary(button,dialog_default=False,hero=False):
     if hero:
         button.setMinimumHeight(max(32,button.fontMetrics().height()+14))
         font=button.font();font.setBold(True);button.setFont(font)
+    button.style().unpolish(button);button.style().polish(button)
+    return button
+
+
+def contrast(button):
+    button.setProperty('soulshotAction','contrast')
     button.style().unpolish(button);button.style().polish(button)
     return button
 
@@ -490,7 +518,9 @@ def install_wheel_guard(widget):
 
 def heading(label):
     font=scaled_font(label.font(),1.18)
-    font.setBold(True);label.setFont(font)
+    font.setBold(True)
+    font.setLetterSpacing(QtGui.QFont.SpacingType.PercentageSpacing,97)
+    label.setFont(font)
 
 def browse_button(button):
     button.setText('')
@@ -532,7 +562,6 @@ class MinimalTabBar(QtWidgets.QTabBar):
     def paintEvent(self,event):
         c=colors(self);painter=QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        radius=max(5,round(6*max(1.,self.fontMetrics().height()/15.)))
         base_font=QtGui.QFont(self.font());base_font.setUnderline(False);base_font.setStrikeOut(False)
         for index in range(self.count()):
             rect=self.tabRect(index)
@@ -541,12 +570,13 @@ class MinimalTabBar(QtWidgets.QTabBar):
             option=QtWidgets.QStyleOptionTab();self.initStyleOption(option,index)
             hovered=bool(option.state & QtWidgets.QStyle.StateFlag.State_MouseOver)
             pill=QtCore.QRectF(rect).adjusted(2,2,-2,-2)
+            radius=pill.height()/2.0
             if selected:
                 painter.setPen(QtGui.QPen(c['accent_border_soft'],1))
                 painter.setBrush(c['accent_soft'])
                 painter.drawRoundedRect(pill,radius,radius)
             elif hovered:
-                painter.setPen(QtCore.Qt.PenStyle.NoPen)
+                painter.setPen(QtGui.QPen(c['border_subtle'],1))
                 painter.setBrush(c['surface_elevated'])
                 painter.drawRoundedRect(pill,radius,radius)
             if selected and self.hasFocus():

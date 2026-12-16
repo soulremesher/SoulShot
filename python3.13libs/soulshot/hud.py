@@ -71,18 +71,20 @@ class ViewportHUD(QtWidgets.QWidget):
             self._cached_height = max(24, self.fontMetrics().height() + 10)
             self.setFixedHeight(self._cached_height)
         c = ui_style.colors(self)
-        bg = QtGui.QColor(c['surface_canvas'])
-        bg.setAlpha(228)
+        bg = QtGui.QColor(c['surface_panel'])
+        bg.setAlpha(230)
         ink = ui_style.readable(bg, c['text'])
         muted = ui_style.mix(bg, ink, 0.78)
         muted.setAlpha(255)
         subtle = ui_style.mix(bg, ink, 0.65)
         subtle.setAlpha(255)
         border = QtGui.QColor(c['border_strong'])
+        top_edge = QtGui.QColor(c['surface_top_edge'])
         sep = QtGui.QColor(ink)
         sep.setAlpha(75)
         self._bg_color = bg
         self._pen_border = QtGui.QPen(border, 1.0)
+        self._pen_top_edge = QtGui.QPen(top_edge, 1.0)
         self._brush_bg = QtGui.QBrush(bg)
         self._pen_status_text = QtGui.QPen(muted)
         self._pen_sep = QtGui.QPen(sep)
@@ -269,10 +271,13 @@ class ViewportHUD(QtWidgets.QWidget):
         rect = QtCore.QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
         radius = rect.height() / 2.0
 
-        # Background rounded pill with subtle studio border
+        # Background rounded pill with subtle studio border & top-edge highlight
         painter.setPen(self._pen_border)
         painter.setBrush(self._brush_bg)
         painter.drawRoundedRect(rect, radius, radius)
+        if hasattr(self, '_pen_top_edge'):
+            painter.setPen(self._pen_top_edge)
+            painter.drawLine(QtCore.QPointF(radius, 1.25), QtCore.QPointF(rect.right() - radius, 1.25))
 
         fm = self.fontMetrics()
         bfm = QtGui.QFontMetrics(self._bold_font)
