@@ -33,6 +33,8 @@ Multishot production workflow addon for **Houdini 22** (**Python 3.13** / **PySi
 
 SoulShot docks as a split panel with a **10-column Shot List** on the left and a **4-tab sidebar** (`Scene`, `Shots`, `Batch`, `Characters`) on the right.
 
+- **SoulStory-Aligned Dynamic Theme**: UI surfaces, pills, tabs, and dialogs follow SoulStory's `DESIGN.MD` v2.0 layout rules—featuring a 4-tier luminance ramp with subtle top-edge highlights, full-pill buttons/tabs/HUD, high-contrast inverted secondary CTA pills (`Scene settings...`, `Import / Update CSV...`), generous rounded cards/tables, and WCAG AA text contrast—while remaining dynamically derived from Houdini 22's active `QPalette` and Pluto highlight.
+
 ### Shot List Columns
 
 | Column | Behavior |
@@ -126,7 +128,7 @@ Shot selection updates display flags strictly on managed SoulShot OBJ containers
   - **Comp**: Enters `<shot>_COMP` and frames `<shot>_WRITE_COMP`.
   - **Zoomed-In Panning**: Explicitly pans the active Network Editor view to the target node even when the graph is already zoomed in closely.
 - **Viewport Camera Binding**: Binds the selected Scene Viewer viewport to the shot camera (re-verifying after stage display refreshes, cancelling stale requests on rapid switches).
-- **Viewport HUD**: Transparent non-blocking bottom-center overlay inside Scene Viewers displaying the active shot name, workflow status badge, cut/render frame range, and scene name with zero idle polling on plain HIPs.
+- **Viewport HUD**: Transparent non-blocking glass-pill overlay (`surface_panel` + top-edge highlight) centered at the bottom of Scene Viewers displaying the active shot name, workflow status badge, cut/render frame range, and scene name with zero idle polling on plain HIPs.
 - **Radial Wheels & Shortcuts**:
   - **`Alt+Q`** *(also `Shift+Q` inside panel)* — **Navigate** wheel: jump directly to `Layout`, `Camera & Animation`, `Lighting`, `Shading`, `Rendering`, `Comp`, `Batch`, or trigger `Organize`.
   - **`Alt+W`** — **Shot Control** wheel: `Look Through Camera`, `Next Shot`, `Add Shot`, `Edit Current Shot`, `Prev Shot`.
