@@ -1127,10 +1127,17 @@ class DisclosureHeader(QtWidgets.QAbstractButton):
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         colors=ui_style.colors(self)
         color=colors['text']
-        radius=max(10,round(12*max(1.,self.fontMetrics().height()/15.)))
-        painter.setPen(QtGui.QPen(colors['accent'] if self.hasFocus() else colors['border_subtle'],1))
-        painter.setBrush(colors['surface_elevated'] if self.underMouse() else colors['surface_panel'])
-        painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(1,1,-1,-1),radius,radius)
+        if self.underMouse():
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(colors['surface_elevated'])
+            painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(2,2,-2,-2),8.0,8.0)
+        if self.hasFocus():
+            painter.setPen(QtGui.QPen(colors['accent'],1))
+            painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(1.5,1.5,-1.5,-1.5),8.0,8.0)
+        if self.isChecked():
+            painter.setPen(QtGui.QPen(colors['border_subtle'],1))
+            painter.drawLine(QtCore.QPointF(10,self.height()-0.5),QtCore.QPointF(self.width()-10,self.height()-0.5))
         painter.setPen(QtCore.Qt.PenStyle.NoPen);painter.setBrush(colors['muted'])
         cy=self.height()/2
         x=self.width()-18
@@ -1148,7 +1155,7 @@ class DisclosureSection(QtWidgets.QWidget):
         self.setProperty('soulshotSection',True)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground,True)
         layout=QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(0,0,0,0);layout.setSpacing(4)
+        layout.setContentsMargins(0,0,0,0);layout.setSpacing(0)
         self.header=DisclosureHeader(title)
         self.header.setToolTip('Expand or collapse this section.')
         self.body=QtWidgets.QWidget()
@@ -1274,7 +1281,12 @@ class Panel(QtWidgets.QWidget):
         shots_heading = QtWidgets.QLabel('Shots');ui_style.heading(shots_heading);controls.addWidget(shots_heading)
         controls.addWidget(QtWidgets.QLabel('Active shot'))
         activebar = QtWidgets.QHBoxLayout()
+        activebar.setContentsMargins(0,0,0,0)
+        activebar.setSpacing(4)
         self.active = combo_box()
+        self.active.setMinimumWidth(60)
+        if hasattr(self.active,'setSizeAdjustPolicy'):
+            self.active.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         activebar.addWidget(self.active,1)
         self.prev_button = button('<',lambda: self.step(-1),activebar)
         self.prev_button.setToolTip('Previous shot')

@@ -84,3 +84,30 @@ class ThemeTests(unittest.TestCase):
                 self.assertNotIn('#6251a8',qss.lower())
         finally:
             self.app.setPalette(before)
+
+    def test_compact_and_browse_button_geometry_no_overlap(self):
+        from PySide6 import QtCore, QtWidgets
+        from soulshot import ui_style
+        container=QtWidgets.QWidget()
+        container.resize(230,40)
+        row=QtWidgets.QHBoxLayout(container)
+        row.setContentsMargins(0,0,0,0);row.setSpacing(4)
+        combo=QtWidgets.QComboBox()
+        combo.setMinimumWidth(60)
+        combo.addItem('Shot_001_Very_Long_Shot_Name_For_Testing')
+        prev_btn=QtWidgets.QPushButton('<')
+        next_btn=QtWidgets.QPushButton('>')
+        browse_btn=QtWidgets.QPushButton('Browse...')
+        ui_style.compact_button(prev_btn)
+        ui_style.compact_button(next_btn)
+        ui_style.browse_button(browse_btn)
+        row.addWidget(combo,1);row.addWidget(prev_btn);row.addWidget(next_btn)
+        container.show();self.app.processEvents()
+        for btn in (prev_btn,next_btn,browse_btn):
+            self.assertEqual(btn.property('soulshotButton'),'compact')
+            self.assertEqual(btn.width(),btn.height())
+            self.assertGreaterEqual(btn.width(),26)
+        self.assertLess(prev_btn.geometry().right(),next_btn.geometry().left())
+        qss=ui_style.stylesheet(container,ui_style._host_colors(container))
+        self.assertIn('padding: 0px;',qss)
+        self.assertNotIn('border-radius: 13px',qss)

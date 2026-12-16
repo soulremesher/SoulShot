@@ -178,13 +178,14 @@ def colors(widget):
 def stylesheet(widget,c):
     unit=max(1.,widget.fontMetrics().height()/15.)
     p=lambda n:max(1,round(n*unit))
-    r_sm,r_md,r_lg,r_pill=p(6),p(10),p(14),p(13)
+    r_sm,r_md,r_lg,r_btn,r_compact=p(5),p(8),p(10),p(10),p(8)
     v={k:_rgba(q) for k,q in c.items()}
     v['primary_text']=readable(c['accent'],c['selected_text']).name()
     v['primary_hover']=mix(c['accent'],c['text'],.12).name()
     v['primary_pressed']=mix(c['accent'],c['window'],.18).name()
     v['danger_text']=readable(c['window'],c['danger']).name()
     v['danger_hover']=mix(c['button'],c['danger'],.16).name()
+    r_vp=max(1,r_md-1)
     return f'''
     QWidget[soulshotRoot="true"] {{ background-color: {v['window']}; color: {v['text']}; }}
     QScrollArea {{ background: transparent; border: none; }}
@@ -201,41 +202,44 @@ def stylesheet(widget,c):
     QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
     QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; width: 0px; }}
     QTabWidget::pane {{ border: none; }}
-    QTabBar::tab {{ padding: {p(6)}px {p(14)}px; margin: 0 {p(2)}px; border: 1px solid transparent;
-        border-radius: {r_pill}px; color: {v['muted']}; }}
+    QTabBar::tab {{ padding: {p(5)}px {p(12)}px; margin: 0 {p(2)}px; border: 1px solid transparent;
+        border-radius: {r_btn}px; color: {v['muted']}; }}
     QTabBar::tab:selected {{ color: {v['text_on_accent_soft']}; background: {v['accent_soft']};
-        border: 1px solid {v['accent_border_soft']}; border-radius: {r_pill}px; }}
+        border: 1px solid {v['accent_border_soft']}; border-radius: {r_btn}px; }}
     QTabBar::tab:hover:!selected {{ color: {v['text']}; background: {v['surface_elevated']};
-        border: 1px solid {v['border_subtle']}; border-radius: {r_pill}px; }}
+        border: 1px solid {v['border_subtle']}; border-radius: {r_btn}px; }}
     QGroupBox {{ background-color: {v['surface_panel']}; border: 1px solid {v['border_subtle']};
-        border-radius: {r_lg}px; margin-top: {p(12)}px; padding: {p(10)}px {p(10)}px {p(10)}px {p(10)}px; }}
+        border-radius: {r_lg}px; margin-top: {p(10)}px; padding: {p(10)}px; }}
     QGroupBox::title {{ subcontrol-origin: margin; left: {p(14)}px;
         padding: 0 {p(6)}px; color: {v['muted']}; font-weight: 600; }}
     QWidget[soulshotSection="true"] {{ border: 1px solid {v['border_subtle']};
-        border-top: 1px solid {v['surface_top_edge']};
         border-radius: {r_lg}px; background-color: {v['surface_panel']}; }}
-    QPushButton, QToolButton#soulshotEdit {{ padding: {p(5)}px {p(14)}px;
-        border: 1px solid {v['border_subtle']}; border-radius: {r_pill}px;
+    QPushButton {{ padding: {p(4)}px {p(12)}px; min-height: {p(22)}px;
+        border: 1px solid {v['border_subtle']}; border-radius: {r_btn}px;
         background-color: {v['surface_elevated']}; color: {v['button_text']}; }}
-    QPushButton[soulshotButton="compact"] {{ padding: {p(4)}px {p(6)}px; border-radius: {r_pill}px; }}
+    QToolButton#soulshotEdit {{ padding: {p(2)}px {p(10)}px;
+        border: 1px solid {v['border_subtle']}; border-radius: {r_compact}px;
+        background-color: {v['surface_elevated']}; color: {v['button_text']}; }}
+    QPushButton[soulshotButton="compact"] {{ padding: 0px; min-width: 0px; min-height: 0px;
+        border-radius: {r_compact}px; }}
     QPushButton:hover, QToolButton#soulshotEdit:hover {{
         background-color: {v['surface_hover']}; border-color: {v['border_strong']}; color: {v['text']}; }}
     QPushButton:pressed, QToolButton#soulshotEdit:pressed {{ background-color: {v['surface_canvas']}; }}
     QPushButton[soulshotAction="primary"] {{ background-color: {v['accent']};
-        color: {v['primary_text']}; border-color: {v['accent']}; border-radius: {r_pill}px; font-weight: bold; }}
+        color: {v['primary_text']}; border-color: {v['accent']}; border-radius: {r_btn}px; font-weight: bold; }}
     QPushButton[soulshotAction="primary"]:hover {{ background-color: {v['primary_hover']}; }}
     QPushButton[soulshotAction="primary"]:pressed {{ background-color: {v['primary_pressed']}; }}
     QPushButton[soulshotAction="primary"]:disabled {{ background-color: {v['surface_canvas']};
         color: {v['disabled']}; border-color: {v['border_subtle']}; }}
     QPushButton[soulshotAction="contrast"] {{ background-color: {v['contrast_pill_bg']};
-        color: {v['contrast_pill_fg']}; border-color: {v['contrast_pill_bg']}; border-radius: {r_pill}px; font-weight: 600; }}
+        color: {v['contrast_pill_fg']}; border-color: {v['contrast_pill_bg']}; border-radius: {r_btn}px; font-weight: 600; }}
     QPushButton[soulshotAction="contrast"]:hover {{ background-color: {v['contrast_pill_hover']};
         border-color: {v['contrast_pill_hover']}; color: {v['contrast_pill_fg']}; }}
     QPushButton[soulshotAction="contrast"]:pressed {{ background-color: {v['surface_elevated']};
         border-color: {v['border_strong']}; color: {v['text']}; }}
     QPushButton[soulshotAction="contrast"]:disabled {{ background-color: {v['surface_canvas']};
         color: {v['disabled']}; border-color: {v['border_subtle']}; }}
-    QPushButton[soulshotAction="danger"] {{ color: {v['danger_text']}; border-radius: {r_pill}px; }}
+    QPushButton[soulshotAction="danger"] {{ color: {v['danger_text']}; border-radius: {r_btn}px; }}
     QPushButton[soulshotAction="danger"]:hover {{ background-color: {v['danger_hover']};
         border-color: {v['danger_text']}; }}
     QPushButton[soulshotAction="danger"]:disabled {{ color: {v['disabled']};
@@ -245,7 +249,7 @@ def stylesheet(widget,c):
     QPushButton:focus, QToolButton:focus {{ border-color: {v['accent']}; }}
     QLineEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox {{ border: 1px solid {v['border_subtle']};
         border-radius: {r_md}px; background-color: {v['surface_canvas']};
-        color: {v['field_text']}; padding: {p(5)}px {p(10)}px; }}
+        color: {v['field_text']}; padding: {p(4)}px {p(8)}px; }}
     QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
         border-color: {v['accent']}; }}
     QLineEdit:disabled, QPlainTextEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
@@ -258,13 +262,13 @@ def stylesheet(widget,c):
     QCheckBox::indicator:hover {{ border-color: {v['accent']}; }}
     QCheckBox::indicator:checked {{ background-color: {v['accent']}; border-color: {v['accent']}; }}
     QTreeWidget, QTableWidget, QListWidget {{ border: 1px solid {v['border_subtle']};
-        border-radius: {r_lg}px; background-color: {v['surface_canvas']};
+        border-radius: {r_md}px; background-color: {v['surface_canvas']};
         alternate-background-color: transparent; color: {v['field_text']};
         outline: none;
         selection-background-color: {v['accent_soft']}; selection-color: {v['text_on_accent_soft']}; }}
     QTreeWidget::viewport, QTableWidget::viewport, QListWidget::viewport {{
-        background-color: {v['surface_canvas']};
-        border-bottom-left-radius: {r_lg}px; border-bottom-right-radius: {r_lg}px; }}
+        background-color: {v['surface_canvas']}; border: none;
+        border-bottom-left-radius: {r_vp}px; border-bottom-right-radius: {r_vp}px; }}
     QTableCornerButton::section {{ background-color: {v['surface_panel']}; border: none; }}
     QTreeWidget::item, QTableWidget::item, QListWidget::item {{
         padding: {p(4)}px {p(6)}px; border-radius: {r_sm}px; color: {v['field_text']}; }}
@@ -273,13 +277,13 @@ def stylesheet(widget,c):
     QTreeWidget::item:selected, QTableWidget::item:selected, QListWidget::item:selected {{
         background-color: {v['accent_soft']}; color: {v['text_on_accent_soft']}; }}
     QHeaderView {{ background: transparent; border: none;
-        border-top-left-radius: {r_lg}px; border-top-right-radius: {r_lg}px; }}
+        border-top-left-radius: {r_vp}px; border-top-right-radius: {r_vp}px; }}
     QHeaderView::section {{ background-color: {v['surface_panel']}; color: {v['muted']};
         font-weight: 600;
         border: none; border-bottom: 1px solid {v['border_subtle']};
         border-right: 1px solid {v['border_subtle']}; padding: {p(7)}px {p(8)}px; }}
-    QHeaderView::section:first {{ border-top-left-radius: {r_lg}px; }}
-    QHeaderView::section:last {{ border-top-right-radius: {r_lg}px; border-right: none; }}
+    QHeaderView::section:first {{ border-top-left-radius: {r_vp}px; }}
+    QHeaderView::section:last {{ border-top-right-radius: {r_vp}px; border-right: none; }}
     QLabel[soulshotText="secondary"] {{ color: {v['muted']}; }}
     QLabel[soulshotText="footer"] {{ color: {v['muted']}; padding-top: {p(8)}px; border: none; }}
     '''
@@ -370,7 +374,9 @@ def danger(button):
 
 def compact_button(button):
     button.setProperty('soulshotButton','compact')
-    button.setFixedWidth(max(28,button.fontMetrics().height()+14))
+    size=max(26,button.fontMetrics().height()+10)
+    button.setFixedSize(size,size)
+    button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed,QtWidgets.QSizePolicy.Policy.Fixed)
     button.style().unpolish(button);button.style().polish(button)
     return button
 
@@ -523,11 +529,17 @@ def heading(label):
     label.setFont(font)
 
 def browse_button(button):
+    button.setProperty('soulshotButton','compact')
     button.setText('')
     button.setIcon(QtGui.QIcon(FolderIconEngine(button)))
+    button.setIconSize(QtCore.QSize(14,14))
     button.setToolTip('Browse for a file or folder')
     button.setAccessibleName('Browse')
-    button.setFixedWidth(max(28,button.fontMetrics().height()+14))
+    size=max(26,button.fontMetrics().height()+10)
+    button.setFixedSize(size,size)
+    button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed,QtWidgets.QSizePolicy.Policy.Fixed)
+    button.style().unpolish(button);button.style().polish(button)
+    return button
 
 class FolderIconEngine(QtGui.QIconEngine):
     """A theme-colored outline folder; no platform icon artwork or shadows."""
@@ -570,7 +582,7 @@ class MinimalTabBar(QtWidgets.QTabBar):
             option=QtWidgets.QStyleOptionTab();self.initStyleOption(option,index)
             hovered=bool(option.state & QtWidgets.QStyle.StateFlag.State_MouseOver)
             pill=QtCore.QRectF(rect).adjusted(2,2,-2,-2)
-            radius=pill.height()/2.0
+            radius=min(pill.height()/2.0,11.0)
             if selected:
                 painter.setPen(QtGui.QPen(c['accent_border_soft'],1))
                 painter.setBrush(c['accent_soft'])
