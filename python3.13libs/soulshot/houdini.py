@@ -156,6 +156,7 @@ def load(root):
         item.overrides={k: list(v) if isinstance(v, list) else v for k, v in shot.overrides.items()}
         result.shots.append(item)
     result.karma={k: list(v) if isinstance(v, list) else v for k, v in value.karma.items()}
+    result.farm=copy.deepcopy(value.farm)
     result.characters=[copy.copy(character) for character in value.characters]
     result.global_aovs=value.global_aovs.copy() if value.global_aovs is not None else None
     return result

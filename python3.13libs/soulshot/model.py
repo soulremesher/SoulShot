@@ -176,6 +176,7 @@ class Project:
     active: str = ""
     shots: list = field(default_factory=list)
     characters: list = field(default_factory=list)
+    farm: dict = field(default_factory=dict)
 
     def __post_init__(self):
         if not self.key:
@@ -196,8 +197,9 @@ class Project:
                        ('schema','settings_version','start','width','height'), ('base_enabled','crypto_primitives','crypto_materials'))
         if self.global_aovs is not None and (not isinstance(self.global_aovs,dict) or any(not isinstance(k,str) or type(v) is not bool for k,v in self.global_aovs.items())):
             raise ValueError('Invalid project AOV selection.')
-        from .settings import resolve_shot_settings, validate_karma
+        from .settings import resolve_shot_settings, validate_karma, validate_farm
         validate_karma(self.karma)
+        validate_farm(self.farm)
         for shot in self.shots:
             resolve_shot_settings(self, shot)
         if self.render_engine not in ('cpu', 'xpu'):
@@ -258,6 +260,7 @@ class Project:
         data.setdefault("settings_version", 0)
         data["shots"] = [Shot(**s) for s in data["shots"]]
         data["characters"] = [Character(**c) for c in data.get("characters",[])]
+        data.setdefault("farm", {})
         project = cls(**data)
         project.validate()
         return project

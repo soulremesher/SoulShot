@@ -34,6 +34,8 @@ def history_nodes(tops):
 def sync_all_shots(root):
     """One canonical serial queue. Reuse enabled tasks; omit disabled steps."""
     project=h._read(root);tops=h.tagged(root,'topnet')
+    if tops.userData('soulshot.queue_mode')=='pdg_farm':
+        return
     if tops.userData('soulshot.queue_mode')=='preview':return h.tagged(root,'all_shots')
     assert_idle(tops)
     scope=json.loads(tops.userData('soulshot.queue_scope') or 'null')
@@ -187,7 +189,7 @@ def rebuild(root, ids=None, mode='both', snapshot=None, reuse=False):
     if mode=='preview':
         from . import preview
         shots=preview.selected(project,ids)
-    if mode != 'preview' and reuse and tops.userData('soulshot.queue_mode') != 'preview':
+    if mode != 'preview' and reuse and tops.userData('soulshot.queue_mode') not in ('preview', 'pdg_farm'):
         # Submission reuses canonical tasks; only selection/dependency changes
         # alter wiring. Render quality never changes TOP structure.
         old_scope = tops.userData('soulshot.queue_scope')
@@ -362,14 +364,19 @@ def _dir_target(parm, frame):
 
 
 @h.construction
-def submit(root, ids, mode):
+def submit(root, ids, mode, backend=None):
     from .settings_houdini import adopt, transaction
+    from .settings import resolve_farm_settings
     from .graph import optional
-    from . import render_pipeline as rp, render_versions
+    from . import farm, render_pipeline as rp, render_versions
     ids = None if ids is None else list(ids)
     tops=h.tagged(root,'topnet');assert_idle(tops)
     project = adopt(root,ids)
     project.validate()
+    farm_cfg = resolve_farm_settings(project)
+    machine_cfg = farm.load_machine_config()
+    effective_backend = 'local' if mode == 'preview' else (backend or farm_cfg['backend'])
+    backend_obj = farm.get_backend(effective_backend)
     selected_ids = None if ids is None else set(ids)
     # Synchronize existing managed render nodes before validating paths/versioning.
     with transaction(root):
@@ -388,9 +395,22 @@ def submit(root, ids, mode):
     source = Path(hou.hipFile.path())
     if hou.hipFile.isNewFile():
         raise ValueError("Save the HIP once before submitting a queue.")
+    if effective_backend != 'local':
+        preflight_issues = backend_obj.preflight(root, project, ids, mode, farm_cfg, machine_cfg)
+        pf_errors = [issue.message for issue in preflight_issues if issue.level == 'error']
+        if pf_errors:
+            raise ValueError("\n".join(pf_errors))
     # Same folder preserves $HIP-relative assets without rewriting paths.
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
-    snapshot = source.with_name(source.stem + "_SoulShot_job_" + stamp + source.suffix)
+    snap_name = source.stem + "_SoulShot_job_" + stamp + source.suffix
+    snap_dir_expr = (farm_cfg.get('snapshot_dir') or '').strip()
+    if effective_backend != 'local' and snap_dir_expr:
+        expanded_snap_dir = Path(hou.expandString(snap_dir_expr))
+        expanded_snap_dir.mkdir(parents=True, exist_ok=True)
+        snapshot = expanded_snap_dir / snap_name
+    else:
+        snapshot = source.with_name(snap_name)
+    portable_snapshot = farm.portable_path(snapshot) if effective_backend != 'local' else str(snapshot)
     version_plan=None;launched=False;saved_skip=[];queue=None
     try:
         for shot in project.shots:
@@ -424,7 +444,8 @@ def submit(root, ids, mode):
                     skip_parm=h.parameter(rop,('skiprenderedframes',),('Skip Existing Frames',))
                     saved_skip.append((skip_parm,skip_parm.eval()))
                     set_managed(skip_parm,1)
-        queue = final = rebuild(root, ids, mode, snapshot, reuse=True)
+        if effective_backend == 'local':
+            queue = final = rebuild(root, ids, mode, snapshot, reuse=True)
         if mode!='preview':
             from .pipeline import prior_bypass
             for shot in project.shots:
@@ -446,8 +467,14 @@ def submit(root, ids, mode):
                         if cfolder is not None:cfolder.mkdir(parents=True,exist_ok=True)
         hou.hipFile.save()
         shutil.copy2(source, snapshot)
-        launched=True
-        final.cookWorkItems(block=(mode=="preview" and not hou.isUIAvailable()))
+        if effective_backend == 'local':
+            launched=True
+            final.cookWorkItems(block=(mode=="preview" and not hou.isUIAvailable()))
+            return queue
+        result = backend_obj.submit(root, project, ids, mode, snapshot, portable_snapshot, farm_cfg, machine_cfg)
+        launched = True
+        farm.save_receipt(root, result)
+        return result.queue if effective_backend == 'pdg_farm' else result
     except Exception as exc:
         # Restore paths/metadata if submission setup failed. Once workers may
         # have started, retain the selected version so retries resume it.
@@ -465,7 +492,6 @@ def submit(root, ids, mode):
                     except Exception:pass
         # Keep the graph and snapshot for diagnosis. Never delete an output.
         raise
-    return queue
 
 
 def _inclusive(pair):
@@ -485,6 +511,8 @@ def _is_idle(tops):
 def organize(root,synchronize=True):
     """Align generated streams without moving custom nodes or schedulers."""
     tops=h.tagged(root,'topnet')
+    if tops.userData('soulshot.queue_mode')=='pdg_farm':
+        return
     if tops.userData('soulshot.queue_mode')=='preview':
         project=h._read(root)
         nodes={n.userData(h.ROLE):n for n in tops.children() if n.userData(h.OWNER)==project.id}

@@ -9,6 +9,54 @@ KARMA_DEFAULTS = dict(samples=64, min_samples=16, variance_threshold=0.1,
                       denoise=False, denoiser='')
 KARMA_KEYS = {'engine', 'resolution', 'pixel_aspect', *KARMA_DEFAULTS}
 
+FARM_BACKENDS = ('local', 'hqueue', 'pdg_farm', 'deadline')
+FARM_DEFAULTS = dict(
+    backend='local',
+    chunk_size=1,
+    comp_chunk_size=10,
+    client_group='',
+    comp_client_group='',
+    priority=5,
+    concurrent_tasks=1,
+    sync_wait_seconds=60,
+    skip_comp_on_farm=False,
+    snapshot_dir='',
+    scheduler_node='',
+)
+FARM_KEYS = set(FARM_DEFAULTS)
+
+
+def validate_farm(values):
+    if not isinstance(values, dict) or set(values) - FARM_KEYS:
+        raise ValueError('Unknown farm setting.')
+    for key, value in values.items():
+        if key == 'backend':
+            if value not in FARM_BACKENDS:
+                raise ValueError('Choose Local, HQueue, PDG Farm, or Deadline.')
+        elif key in ('chunk_size', 'comp_chunk_size', 'concurrent_tasks'):
+            if type(value) is not int or value < 1:
+                raise ValueError(f'{key} must be a positive integer.')
+        elif key == 'priority':
+            if type(value) is not int or not (0 <= value <= 100):
+                raise ValueError('Farm priority must be between 0 and 100.')
+        elif key == 'sync_wait_seconds':
+            if type(value) is not int or not (0 <= value <= 600):
+                raise ValueError('Sync wait seconds must be between 0 and 600.')
+        elif key == 'skip_comp_on_farm':
+            if type(value) is not bool:
+                raise ValueError('Skip comp on farm must be true or false.')
+        elif key in ('client_group', 'comp_client_group', 'snapshot_dir', 'scheduler_node'):
+            if not isinstance(value, str) or _CONTROL_CHAR_RE.search(value):
+                raise ValueError(f'{key} must be text without control characters.')
+            if key == 'snapshot_dir' and any(c in value for c in '`\n\r'):
+                raise ValueError('Snapshot folder cannot contain expressions or newlines.')
+
+
+def resolve_farm_settings(project):
+    values = getattr(project, 'farm', None) or {}
+    validate_farm(values)
+    return dict(FARM_DEFAULTS, **values)
+
 
 def validate_karma(values):
     if not isinstance(values, dict) or set(values) - KARMA_KEYS:

@@ -162,6 +162,17 @@ New Karma Render Settings nodes default to **Karma XPU**, `64` path-traced sampl
 
 ---
 
+## Multi-PC Farm Rendering (HQueue, PDG Farm & Deadline)
+
+SoulShot's **Batch → Target** selector lets you switch Final renders between **Local (Serial PDG)**, **HQueue (Direct Farm)**, **PDG Farm (HQueue TOP)**, and **Deadline (Farm)** while keeping Preview flipbooks strictly local.
+
+- **`$VAR`-Portable Paths:** Snapshot HIPs and output paths preserve Houdini directory aliases (`$GDRIVE`, `$PROJECTS`, `$JOB`, `$HIP`) so each PC expands the same variable to its own local drive or synced Google Drive path at render time.
+- **Cloud / Google Drive Sync Safety:** In **HQueue (Direct Farm)** mode, workers wait up to the configured **Cloud sync wait** timeout for the snapshot `.hip` and rendered source EXRs to finish syncing, create output folders on each worker's expanded path, and support **Comp group override** (e.g., pinning Comp to `home` or toggling **Render only on farm**) to avoid async sync races.
+- **Settings Split:** Per-scene farm options (chunk size, client groups, priority, sync wait) are stored in the HIP; workstation paths (HQueue server URL, `$HQROOT`, shared `SoulShot` folder, `deadlinecommand`) stay local to each PC in `$HOUDINI_USER_PREF_DIR/soulshot_farm.json`.
+- **Windows HQueue Tip:** Set the `HQueueClient` Windows Service **Log On** account to your Windows user (instead of `LocalSystem`) so workers inherit your drive variables, Google Drive mount, and Houdini packages. For remote studio PCs, connect via Tailscale and point **HQueue server URL** to `http://<tailscale-ip>:5000`.
+
+---
+
 ## Development & Testing
 
 Automated regression tests use Houdini 22's Python 3.13 interpreter, offscreen PySide6 (`QT_QPA_PLATFORM=offscreen`), and a mocked `hou` layer in `tests/`:

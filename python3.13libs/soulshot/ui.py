@@ -1343,13 +1343,35 @@ class Panel(QtWidgets.QWidget):
         self.render_mode.currentIndexChanged.connect(self.save_render_mode)
         render_row.addWidget(self.render_mode,1)
         bl.addLayout(render_row)
+        from . import farm as farm_mod
+        from .farm_ui import FarmStatusPoller
+        target_row=QtWidgets.QHBoxLayout()
+        target_row.addWidget(QtWidgets.QLabel('Target'))
+        self.farm_backend=combo_box()
+        for key,label in farm_mod.backend_choices():
+            self.farm_backend.addItem(label,key)
+        self.farm_backend.currentIndexChanged.connect(self.save_farm_backend)
+        target_row.addWidget(self.farm_backend,1)
+        bl.addLayout(target_row)
+        self.farm_summary=QtWidgets.QLabel()
+        self.farm_summary.setWordWrap(True)
+        self.farm_summary.setProperty('soulshotText','secondary')
+        bl.addWidget(self.farm_summary)
+        farm_btn_row=QtWidgets.QHBoxLayout()
+        self.farm_settings_button=button('Farm Settings...',self.open_farm_settings,farm_btn_row)
+        self.cancel_farm_button=button('Cancel Farm Job',self.cancel_farm_job,farm_btn_row)
+        self.cancel_farm_button.setVisible(False)
+        bl.addLayout(farm_btn_row)
         self.submit_button=button('Submit Render',self.submit,bl)
         ui_style.primary(self.submit_button,hero=True)
-        hint = QtWidgets.QLabel('Render and Comp checkboxes determine Final jobs. Preview uses the Preview checkboxes.')
+        hint = QtWidgets.QLabel('Render and Comp checkboxes determine Final jobs. Preview always runs locally.')
         hint.setWordWrap(True)
         hint.setProperty('soulshotText','secondary')
         bl.addWidget(hint)
         bl.addStretch(1)
+        self._farm_receipt=None
+        self._farm_poller=FarmStatusPoller(self)
+        self._farm_poller.polled.connect(self._on_farm_status)
         from .asset_ui import CharactersPage
         self.characters_page=CharactersPage(self)
         self.tabs.addTab(self.characters_page,'Characters')
@@ -1498,6 +1520,7 @@ class Panel(QtWidgets.QWidget):
                             sync_project(root);self._theme_root=root.sessionId()
                         with QtCore.QSignalBlocker(self.render_mode):
                             self.render_mode.setCurrentIndex(1 if root.userData('soulshot.ui_render_mode')=='preview' else 0)
+                        self._sync_farm_controls(project)
                         if self.tabs.currentWidget() is self.characters_page and not self.characters_page.busy:self.characters_page.refresh()
                         omitted_count = sum(1 for s in project.shots if workflow.is_omitted(s.status))
                         self.show_omitted.setText(f'Show omitted ({omitted_count})' if omitted_count else 'Show omitted')
@@ -1882,6 +1905,28 @@ class Panel(QtWidgets.QWidget):
                 h.organize(self.root())
             self.refresh()
 
+    def _sync_farm_controls(self, project=None):
+        from . import farm as farm_mod
+        from .settings import resolve_farm_settings
+        preview = self.render_mode.currentData() == 'preview'
+        if project is None:
+            try:
+                project = h._read(self.root())
+            except Exception:
+                project = None
+        cfg = resolve_farm_settings(project) if project is not None else {'backend': 'local'}
+        backend = 'local' if preview else cfg['backend']
+        with QtCore.QSignalBlocker(self.farm_backend):
+            idx = self.farm_backend.findData(backend)
+            if idx >= 0:
+                self.farm_backend.setCurrentIndex(idx)
+        self.farm_backend.setEnabled(not preview)
+        self.farm_settings_button.setVisible((not preview) and backend != 'local')
+        if preview:
+            self.farm_summary.setText('Preview flipbooks always run locally.')
+        elif project is not None:
+            self.farm_summary.setText(farm_mod.format_summary(project))
+
     def save_render_mode(self,index):
         preview=self.render_mode.currentData()=='preview'
         if not self._refreshing:
@@ -1890,12 +1935,67 @@ class Panel(QtWidgets.QWidget):
                 if root is not None:root.setUserData('soulshot.ui_render_mode','preview' if preview else 'final')
             except Exception:
                 pass
+        self._sync_farm_controls()
+
+    @guarded
+    def save_farm_backend(self, index):
+        if self._refreshing:
+            return
+        root = h.scene_root()
+        if root is None:
+            return
+        backend = self.farm_backend.currentData() or 'local'
+        project = h.load(root)
+        from .settings import resolve_farm_settings
+        cfg = resolve_farm_settings(project)
+        if cfg['backend'] != backend:
+            cfg['backend'] = backend
+            project.farm = cfg
+            with hou.undos.group('Change SoulShot Render Target'):
+                h.save(root, project)
+            h.notify()
+        self._sync_farm_controls(project)
+
+    @guarded
+    def open_farm_settings(self):
+        from .farm_ui import FarmSettingsDialog
+        root = self.root()
+        with ui_style.modal(FarmSettingsDialog(self, root)) as dialog:
+            if dialog.exec():
+                h.notify()
+                self.refresh()
+
+    @guarded
+    def cancel_farm_job(self):
+        receipt = getattr(self, '_farm_receipt', None)
+        if receipt is None:
+            return
+        from . import farm as farm_mod
+        backend = farm_mod.get_backend(receipt.backend)
+        backend.cancel(receipt, farm_mod.load_machine_config())
+        self.cancel_farm_button.setVisible(False)
+        self.preview_timer.stop()
+        self._farm_receipt = None
+        self.message.setText(f'{backend.label}: cancellation requested.')
+
+    def _on_farm_status(self, text, running):
+        if not isValid(self):
+            return
+        self.message.setText(text)
+        self.cancel_farm_button.setVisible(bool(running and self._farm_receipt is not None))
+        if not running:
+            self.preview_timer.stop()
+            self._farm_receipt = None
 
     def batch_mode(self):
         return 'preview' if self.render_mode.currentData()=='preview' else 'both'
 
     def preview_progress(self):
         try:
+            if getattr(self,'_farm_receipt',None) is not None:
+                from . import farm as farm_mod
+                self._farm_poller.poll(self._farm_receipt, farm_mod.load_machine_config())
+                return
             if getattr(self,'_final_job',None) is not None:
                 text,running=batch.progress(self._final_job)
                 self.message.setText(text)
@@ -1933,19 +2033,54 @@ class Panel(QtWidgets.QWidget):
 
     @guarded
     def submit(self):
-        if QtWidgets.QMessageBox.question(self,"Submit SoulShot Queue",
-                ("Save the HIP and render a new versioned Houdini VK scene preview?" if self.batch_mode()=='preview' else
-                "Save the current HIP and process the checked shots?\n\n"
-                "A job snapshot is saved beside the HIP. Existing output files "
-                "may be overwritten. Use a different render folder to preserve them.\n"
-                "External assets remain linked; avoid modifying them during the job.")) != QtWidgets.QMessageBox.StandardButton.Yes:
+        mode = self.batch_mode()
+        root = self.root()
+        selected = self.selection()
+        from . import farm as farm_mod
+        from .settings import resolve_farm_settings
+        project = h._read(root)
+        backend_name = 'local' if mode == 'preview' else resolve_farm_settings(project)['backend']
+        warning_text = ''
+        if backend_name != 'local':
+            backend_obj = farm_mod.get_backend(backend_name)
+            issues = backend_obj.preflight(
+                root, project, selected, mode,
+                resolve_farm_settings(project), farm_mod.load_machine_config(),
+            )
+            errors = [i.message for i in issues if i.level == 'error']
+            if errors:
+                raise ValueError('\n'.join(errors))
+            warnings = [i.message for i in issues if i.level == 'warning']
+            if warnings:
+                warning_text = '\n\nWarnings:\n- ' + '\n- '.join(warnings[:4])
+        prompt = (
+            "Save the HIP and render a new versioned Houdini VK scene preview?"
+            if mode == 'preview' else
+            f"Save the current HIP and submit checked shots to {dict(farm_mod.backend_choices()).get(backend_name, backend_name)}?\n\n"
+            "A job snapshot is saved. Existing output files may be overwritten."
+            + warning_text
+        )
+        if QtWidgets.QMessageBox.question(
+                self, "Submit SoulShot Queue", prompt) != QtWidgets.QMessageBox.StandardButton.Yes:
             return
-        queue = batch.submit(self.root(),self.selection(),self.batch_mode())
-        self.show_node(queue)
-        self.message.setText(('Preview' if self.batch_mode()=='preview' else 'Final')+" queue submitted. Follow progress in the BATCH TOP network.")
-        if self.batch_mode()=='preview':
-            self._final_job=None;self._preview_job=queue
-        else:self._final_job=queue
+        submission = batch.submit(root, selected, mode)
+        if isinstance(submission, farm_mod.SubmissionResult):
+            self._final_job = None
+            self._preview_job = None
+            self._farm_receipt = submission
+            self.cancel_farm_button.setVisible(True)
+            self.message.setText(submission.message)
+            self.preview_timer.setInterval(5000)
+            self.preview_timer.start()
+            return
+        self._farm_receipt = None
+        self.cancel_farm_button.setVisible(False)
+        self.preview_timer.setInterval(1000)
+        self.show_node(submission)
+        self.message.setText(('Preview' if mode=='preview' else 'Final')+" queue submitted. Follow progress in the BATCH TOP network.")
+        if mode=='preview':
+            self._final_job=None;self._preview_job=submission
+        else:self._final_job=submission
         self.preview_timer.start()
 
     @guarded
@@ -1987,6 +2122,8 @@ class Panel(QtWidgets.QWidget):
         try:
             if hasattr(self,'preview_timer') and isValid(self.preview_timer):
                 self.preview_timer.stop()
+            if hasattr(self,'_farm_poller') and self._farm_poller is not None:
+                self._farm_poller.stop()
         except Exception:
             pass
         h.unsubscribe(self)
