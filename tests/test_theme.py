@@ -102,11 +102,13 @@ class ThemeTests(unittest.TestCase):
         ui_style.compact_button(next_btn)
         ui_style.browse_button(browse_btn)
         row.addWidget(combo,1);row.addWidget(prev_btn);row.addWidget(next_btn)
+        ui_style.install(container)
         container.show();self.app.processEvents()
         for btn in (prev_btn,next_btn,browse_btn):
             self.assertEqual(btn.property('soulshotButton'),'compact')
             self.assertEqual(btn.width(),btn.height())
             self.assertGreaterEqual(btn.width(),26)
+            self.assertGreaterEqual(btn.height(),26)
         self.assertLess(prev_btn.geometry().right(),next_btn.geometry().left())
         qss=ui_style.stylesheet(container,ui_style._host_colors(container))
         self.assertIn('padding: 0px;',qss)

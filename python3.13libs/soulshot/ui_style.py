@@ -214,13 +214,13 @@ def stylesheet(widget,c):
         padding: 0 {p(6)}px; color: {v['muted']}; font-weight: 600; }}
     QWidget[soulshotSection="true"] {{ border: 1px solid {v['border_subtle']};
         border-radius: {r_lg}px; background-color: {v['surface_panel']}; }}
-    QPushButton {{ padding: {p(5)}px {p(14)}px; min-height: {p(20)}px;
+    QPushButton {{ padding: {p(5)}px {p(14)}px;
         border: 1px solid {v['border_subtle']}; border-radius: {r_btn}px;
         background-color: {v['surface_elevated']}; color: {v['button_text']}; }}
     QToolButton#soulshotEdit {{ padding: {p(3)}px {p(12)}px;
         border: 1px solid {v['border_subtle']}; border-radius: {r_btn}px;
         background-color: {v['surface_elevated']}; color: {v['button_text']}; }}
-    QPushButton[soulshotButton="compact"] {{ padding: 0px; min-width: 0px; min-height: 0px;
+    QPushButton[soulshotButton="compact"] {{ padding: 0px;
         border-radius: {r_compact}px; }}
     QPushButton:hover, QToolButton#soulshotEdit:hover {{
         background-color: {v['surface_hover']}; border-color: {v['border_strong']}; color: {v['text']}; }}
@@ -570,11 +570,14 @@ class FolderIconEngine(QtGui.QIconEngine):
 class MinimalTabBar(QtWidgets.QTabBar):
     """SoulStory-aligned segmented pill tab bar with live Houdini theme tokens."""
     def __init__(self,parent=None):
-        super().__init__(parent);self.setDrawBase(False)
+        super().__init__(parent)
+        self.setDrawBase(False)
+        self.setUsesScrollButtons(False)
+        self.setExpanding(False)
     def tabSizeHint(self,index):
         base=super().tabSizeHint(index)
-        text_w=self.fontMetrics().horizontalAdvance(self.tabText(index))+26
-        return QtCore.QSize(max(base.width()+16,text_w),max(30,self.fontMetrics().height()+14))
+        text_w=self.fontMetrics().horizontalAdvance(self.tabText(index))+16
+        return QtCore.QSize(max(base.width()+8,text_w),max(28,self.fontMetrics().height()+10))
     def paintEvent(self,event):
         c=colors(self);painter=QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
