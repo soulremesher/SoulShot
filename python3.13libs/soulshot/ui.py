@@ -1120,7 +1120,7 @@ class DisclosureHeader(QtWidgets.QAbstractButton):
 
     def sizeHint(self):
         metrics=self.fontMetrics()
-        return QtCore.QSize(metrics.horizontalAdvance(self.text())+70,max(28,metrics.height()+12))
+        return QtCore.QSize(metrics.horizontalAdvance(self.text())+76,max(34,metrics.height()+16))
 
     def paintEvent(self,event):
         painter=QtGui.QPainter(self)
@@ -1160,7 +1160,7 @@ class DisclosureSection(QtWidgets.QWidget):
         self.header.setToolTip('Expand or collapse this section.')
         self.body=QtWidgets.QWidget()
         self.fields=QtWidgets.QVBoxLayout(self.body)
-        self.fields.setContentsMargins(14,8,14,12);self.fields.setSpacing(6)
+        self.fields.setContentsMargins(14,10,14,14);self.fields.setSpacing(8)
         layout.addWidget(self.header);layout.addWidget(self.body)
         self.header.toggled.connect(self.set_expanded)
 
@@ -1235,7 +1235,7 @@ class Panel(QtWidgets.QWidget):
         from .hud import install as install_hud
         install_hud()
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(8,8,8,8)
+        layout.setContentsMargins(10,10,10,10)
         self.splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         layout.addWidget(self.splitter)
@@ -1244,13 +1244,14 @@ class Panel(QtWidgets.QWidget):
         sidebar = QtWidgets.QWidget()
         sidebar.setMinimumWidth(230)
         side = QtWidgets.QVBoxLayout(sidebar)
-        side.setContentsMargins(4,0,0,0)
+        side.setContentsMargins(6,0,0,0)
+        side.setSpacing(8)
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.setTabBar(ui_style.MinimalTabBar(self.tabs))
         side.addWidget(self.tabs,1)
         scene_page = QtWidgets.QWidget()
         scene = QtWidgets.QVBoxLayout(scene_page)
-        scene.setContentsMargins(8,10,8,8)
+        scene.setContentsMargins(10,12,10,10)
         scene.setSpacing(10)
         self.tabs.addTab(scene_page,'Scene')
         self.scene_name = QtWidgets.QLabel('Not initialized')
@@ -1264,7 +1265,8 @@ class Panel(QtWidgets.QWidget):
         self.scene_menu.setMinimumHeight(max(self.initialize_button.minimumHeight(), self.initialize_button.sizeHint().height()))
         maintenance = self.maintenance = QtWidgets.QGroupBox('Scene tools')
         tools = QtWidgets.QVBoxLayout(maintenance)
-        tools.setSpacing(6)
+        tools.setContentsMargins(10,10,10,10)
+        tools.setSpacing(8)
         button('Update',self.update_pipeline,tools)
         button('Export FBX cameras...',self.export_fbx_cameras,tools)
         button('Validate scene',self.validate,tools)
@@ -1275,14 +1277,14 @@ class Panel(QtWidgets.QWidget):
         self.delete_project_button.setToolTip('Reset SoulShot initialization and metadata. Keeps all nodes, connections and files.')
         self.shot_controls = QtWidgets.QWidget()
         controls = QtWidgets.QVBoxLayout(self.shot_controls)
-        controls.setContentsMargins(8,10,8,8)
+        controls.setContentsMargins(10,12,10,10)
         controls.setSpacing(10)
         self.tabs.addTab(self.shot_controls,'Shots')
         shots_heading = QtWidgets.QLabel('Shots');ui_style.heading(shots_heading);controls.addWidget(shots_heading)
         controls.addWidget(QtWidgets.QLabel('Active shot'))
         activebar = QtWidgets.QHBoxLayout()
         activebar.setContentsMargins(0,0,0,0)
-        activebar.setSpacing(4)
+        activebar.setSpacing(6)
         self.active = combo_box()
         self.active.setMinimumWidth(60)
         if hasattr(self.active,'setSizeAdjustPolicy'):
@@ -1346,7 +1348,7 @@ class Panel(QtWidgets.QWidget):
         controls.addWidget(self.show_omitted)
         batch_page = QtWidgets.QWidget()
         bl = QtWidgets.QVBoxLayout(batch_page)
-        bl.setContentsMargins(8,10,8,8)
+        bl.setContentsMargins(10,12,10,10)
         bl.setSpacing(10)
         self.tabs.addTab(batch_page,'Batch')
         batch_heading = QtWidgets.QLabel('Batch');ui_style.heading(batch_heading);bl.addWidget(batch_heading)
@@ -1583,7 +1585,7 @@ class Panel(QtWidgets.QWidget):
                             if edit_cell is None:
                                 edit_cell=QtWidgets.QWidget()
                                 edit_layout=QtWidgets.QVBoxLayout(edit_cell)
-                                edit_layout.setContentsMargins(4,3,4,3)
+                                edit_layout.setContentsMargins(6,4,6,4)
                                 edit_layout.setSpacing(0)
                                 edit_button=QtWidgets.QToolButton(edit_cell)
                                 edit_button.setObjectName('soulshotEdit')
@@ -1600,9 +1602,9 @@ class Panel(QtWidgets.QWidget):
                             # Let the native button's font/style metrics determine the row height.
                             row_height=max(28,edit_button.minimumSizeHint().height(),edit_button.sizeHint().height())
                             edit_button.setFixedHeight(row_height)
-                            item.setSizeHint(0,QtCore.QSize(0,row_height+6))
+                            item.setSizeHint(0,QtCore.QSize(0,row_height+8))
                             if not bulk_sized:
-                                self.bulk_row.setSizeHint(0,QtCore.QSize(0,row_height+6))
+                                self.bulk_row.setSizeHint(0,QtCore.QSize(0,row_height+8))
                                 bulk_sized=True
                             active=shot.id==project.active
                             if item.data(0, ACTIVE_ROLE) != active:

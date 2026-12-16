@@ -102,7 +102,7 @@ class CharacterDialog(QtWidgets.QDialog):
 class CharactersPage(QtWidgets.QWidget):
     def __init__(self,panel):
         super().__init__();self.panel=panel;self.busy=False
-        layout=QtWidgets.QVBoxLayout(self);layout.setContentsMargins(8,10,8,8);layout.setSpacing(10)
+        layout=QtWidgets.QVBoxLayout(self);layout.setContentsMargins(10,12,10,10);layout.setSpacing(10)
         title=QtWidgets.QLabel('Characters');ui_style.heading(title);layout.addWidget(title)
         self.registry=QtWidgets.QTreeWidget();self.registry.setHeaderLabels(['Character','USD Character','Rig']);self.registry.setRootIsDecorated(False);self.registry.setMinimumHeight(110);layout.addWidget(self.registry,1)
         header=self.registry.header()
@@ -112,7 +112,7 @@ class CharactersPage(QtWidgets.QWidget):
         self.empty_label=QtWidgets.QLabel('No characters registered yet.')
         self.empty_label.setProperty('soulshotText','secondary');self.empty_label.setWordWrap(True)
         layout.addWidget(self.empty_label)
-        row=QtWidgets.QHBoxLayout();layout.addLayout(row)
+        row=QtWidgets.QHBoxLayout();row.setSpacing(6);layout.addLayout(row)
         self.add_button=action(row,'Add',lambda:report(self,self.add))
         ui_style.primary(self.add_button)
         self.edit_button=action(row,'Edit',lambda:report(self,self.edit))
@@ -273,9 +273,9 @@ class LinkedAssetsPage(QtWidgets.QWidget):
         closed=self._closed=[False]
         self.destroyed.connect(lambda *_:closed.__setitem__(0,True))
         self.signals=DependencySignals(self);self.signals.done.connect(self.finish,QtCore.Qt.ConnectionType.QueuedConnection)
-        layout=QtWidgets.QVBoxLayout(self);layout.setContentsMargins(8,10,8,8);layout.setSpacing(10)
+        layout=QtWidgets.QVBoxLayout(self);layout.setContentsMargins(10,12,10,10);layout.setSpacing(10)
         title=QtWidgets.QLabel('Linked Assets');ui_style.heading(title);layout.addWidget(title)
-        row=QtWidgets.QHBoxLayout();layout.addLayout(row)
+        row=QtWidgets.QHBoxLayout();row.setSpacing(6);layout.addLayout(row)
         action(row,'Refresh',lambda:report(self,self.scan))
         self.fix_button=action(row,'Fix...',lambda:report(self,self.fix));self.fix_button.setEnabled(False)
         self.table=QtWidgets.QListWidget()

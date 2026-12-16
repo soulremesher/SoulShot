@@ -178,7 +178,7 @@ def colors(widget):
 def stylesheet(widget,c):
     unit=max(1.,widget.fontMetrics().height()/15.)
     p=lambda n:max(1,round(n*unit))
-    r_sm,r_md,r_lg,r_btn,r_compact=p(5),p(8),p(10),p(10),p(8)
+    r_sm,r_md,r_lg,r_btn,r_compact=p(5),p(8),p(10),p(10),p(9)
     v={k:_rgba(q) for k,q in c.items()}
     v['primary_text']=readable(c['accent'],c['selected_text']).name()
     v['primary_hover']=mix(c['accent'],c['text'],.12).name()
@@ -209,16 +209,16 @@ def stylesheet(widget,c):
     QTabBar::tab:hover:!selected {{ color: {v['text']}; background: {v['surface_elevated']};
         border: 1px solid {v['border_subtle']}; border-radius: {r_btn}px; }}
     QGroupBox {{ background-color: {v['surface_panel']}; border: 1px solid {v['border_subtle']};
-        border-radius: {r_lg}px; margin-top: {p(10)}px; padding: {p(10)}px; }}
+        border-radius: {r_lg}px; margin-top: {p(12)}px; padding: {p(14)}px {p(10)}px {p(10)}px {p(10)}px; }}
     QGroupBox::title {{ subcontrol-origin: margin; left: {p(14)}px;
         padding: 0 {p(6)}px; color: {v['muted']}; font-weight: 600; }}
     QWidget[soulshotSection="true"] {{ border: 1px solid {v['border_subtle']};
         border-radius: {r_lg}px; background-color: {v['surface_panel']}; }}
-    QPushButton {{ padding: {p(4)}px {p(12)}px; min-height: {p(22)}px;
+    QPushButton {{ padding: {p(5)}px {p(14)}px; min-height: {p(20)}px;
         border: 1px solid {v['border_subtle']}; border-radius: {r_btn}px;
         background-color: {v['surface_elevated']}; color: {v['button_text']}; }}
-    QToolButton#soulshotEdit {{ padding: {p(2)}px {p(10)}px;
-        border: 1px solid {v['border_subtle']}; border-radius: {r_compact}px;
+    QToolButton#soulshotEdit {{ padding: {p(3)}px {p(12)}px;
+        border: 1px solid {v['border_subtle']}; border-radius: {r_btn}px;
         background-color: {v['surface_elevated']}; color: {v['button_text']}; }}
     QPushButton[soulshotButton="compact"] {{ padding: 0px; min-width: 0px; min-height: 0px;
         border-radius: {r_compact}px; }}
@@ -249,7 +249,7 @@ def stylesheet(widget,c):
     QPushButton:focus, QToolButton:focus {{ border-color: {v['accent']}; }}
     QLineEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox {{ border: 1px solid {v['border_subtle']};
         border-radius: {r_md}px; background-color: {v['surface_canvas']};
-        color: {v['field_text']}; padding: {p(4)}px {p(8)}px; }}
+        color: {v['field_text']}; padding: {p(5)}px {p(10)}px; min-height: {p(20)}px; }}
     QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
         border-color: {v['accent']}; }}
     QLineEdit:disabled, QPlainTextEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
@@ -281,7 +281,7 @@ def stylesheet(widget,c):
     QHeaderView::section {{ background-color: {v['surface_panel']}; color: {v['muted']};
         font-weight: 600;
         border: none; border-bottom: 1px solid {v['border_subtle']};
-        border-right: 1px solid {v['border_subtle']}; padding: {p(7)}px {p(8)}px; }}
+        border-right: 1px solid {v['border_subtle']}; padding: {p(8)}px {p(10)}px; }}
     QHeaderView::section:first {{ border-top-left-radius: {r_vp}px; }}
     QHeaderView::section:last {{ border-top-right-radius: {r_vp}px; border-right: none; }}
     QLabel[soulshotText="secondary"] {{ color: {v['muted']}; }}
@@ -354,7 +354,7 @@ def primary(button,dialog_default=False,hero=False):
     button.setProperty('soulshotAction','primary')
     if dialog_default and hasattr(button,'setDefault'):button.setDefault(True)
     if hero:
-        button.setMinimumHeight(max(32,button.fontMetrics().height()+14))
+        button.setMinimumHeight(max(34,button.fontMetrics().height()+16))
         font=button.font();font.setBold(True);button.setFont(font)
     button.style().unpolish(button);button.style().polish(button)
     return button
@@ -374,7 +374,7 @@ def danger(button):
 
 def compact_button(button):
     button.setProperty('soulshotButton','compact')
-    size=max(26,button.fontMetrics().height()+10)
+    size=max(28,button.fontMetrics().height()+12)
     button.setFixedSize(size,size)
     button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed,QtWidgets.QSizePolicy.Policy.Fixed)
     button.style().unpolish(button);button.style().polish(button)
@@ -532,10 +532,10 @@ def browse_button(button):
     button.setProperty('soulshotButton','compact')
     button.setText('')
     button.setIcon(QtGui.QIcon(FolderIconEngine(button)))
-    button.setIconSize(QtCore.QSize(14,14))
+    button.setIconSize(QtCore.QSize(15,15))
     button.setToolTip('Browse for a file or folder')
     button.setAccessibleName('Browse')
-    size=max(26,button.fontMetrics().height()+10)
+    size=max(28,button.fontMetrics().height()+12)
     button.setFixedSize(size,size)
     button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed,QtWidgets.QSizePolicy.Policy.Fixed)
     button.style().unpolish(button);button.style().polish(button)
@@ -571,6 +571,10 @@ class MinimalTabBar(QtWidgets.QTabBar):
     """SoulStory-aligned segmented pill tab bar with live Houdini theme tokens."""
     def __init__(self,parent=None):
         super().__init__(parent);self.setDrawBase(False)
+    def tabSizeHint(self,index):
+        base=super().tabSizeHint(index)
+        text_w=self.fontMetrics().horizontalAdvance(self.tabText(index))+26
+        return QtCore.QSize(max(base.width()+16,text_w),max(30,self.fontMetrics().height()+14))
     def paintEvent(self,event):
         c=colors(self);painter=QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
@@ -581,7 +585,7 @@ class MinimalTabBar(QtWidgets.QTabBar):
             selected=index==self.currentIndex()
             option=QtWidgets.QStyleOptionTab();self.initStyleOption(option,index)
             hovered=bool(option.state & QtWidgets.QStyle.StateFlag.State_MouseOver)
-            pill=QtCore.QRectF(rect).adjusted(2,2,-2,-2)
+            pill=QtCore.QRectF(rect).adjusted(3,3,-3,-3)
             radius=min(pill.height()/2.0,11.0)
             if selected:
                 painter.setPen(QtGui.QPen(c['accent_border_soft'],1))
