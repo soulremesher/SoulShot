@@ -78,13 +78,6 @@ def groups(root):
         if entry is not None and end is not None:
             nodes.update(graph.members(root,entry,end,'base',topology))
     result[BASE_KEY]=nodes
-    tops=graph.optional(root,'topnet')
-    top_children=[n for n in tops.children() if n.userData(h.OWNER)==project.id] if tops is not None else []
-    top_by_canonical={}
-    for n in top_children:
-        canon=n.userData('soulshot.canonical')
-        if canon:
-            top_by_canonical.setdefault(canon,set()).add(n)
     for shot in project.shots:
         for section in KEYS[:5]:
             entry_role=('input:camera_anim' if section=='camera_anim' else
@@ -100,9 +93,6 @@ def groups(root):
                 render=graph.optional(root,'render:'+shot.id)
                 if render is not None: nodes.add(render)
             result[shot.id,section]=nodes
-        comp=graph.optional(root,'comp:'+shot.id)
-        result[shot.id,'comp']=set(comp.children()) if comp is not None else set()
-        result[shot.id,'batch']=top_by_canonical.get(shot.id,set())
     result={key:{child for node in nodes for child in editable_tree(node)}
             for key,nodes in result.items()}
     counts={}
@@ -156,7 +146,17 @@ def sync(root):
         raise
     finally:
         _busy=False
-    if disabled: watch(root)
+    if disabled:
+        root_sid=root.sessionId()
+        for key,cb in tuple(_watchers.items()):
+            if key[0]==root_sid:
+                node=h.hou.nodeBySessionId(key[1]) if hasattr(h.hou,'nodeBySessionId') else None
+                if node is not None and hasattr(node,'isBypassed'):
+                    try: _flag_states[key]=node.isBypassed()
+                    except Exception: pass
+        watch(root)
+    else:
+        unwatch(root)
 
 
 def prior_bypass(node):
@@ -178,10 +178,12 @@ def set_bypass(node, state):
 
 def set_enabled(root, shot_id, section, value):
     from . import houdini as h, batch
+    from .graph import optional
     if section not in TOGGLE_KEYS or type(value) is not bool: raise ValueError('Invalid pipeline section switch.')
     shot=h._read(root).shot(shot_id)
     if enabled(shot,section)==value: return
-    batch.assert_idle(h.tagged(root,'topnet'))
+    tops=optional(root,'topnet')
+    if tops is not None: batch.assert_idle(tops)
     project=h.load(root);shot=project.shot(shot_id)
     before=root.userData(h.DATA)
     with h.hou.undos.group('Soul Shot '+section+' switch'):
@@ -196,9 +198,11 @@ def set_enabled(root, shot_id, section, value):
 
 def set_base_enabled(root, value):
     from . import houdini as h, batch
+    from .graph import optional
     if type(value) is not bool: raise ValueError('Invalid Base switch.')
     if h._read(root).base_enabled==value: return
-    batch.assert_idle(h.tagged(root,'topnet'))
+    tops=optional(root,'topnet')
+    if tops is not None: batch.assert_idle(tops)
     project=h.load(root)
     before=root.userData(h.DATA)
     with h.hou.undos.group('Soul Shot Base switch'):
@@ -260,6 +264,40 @@ def watch(root):
         except (AttributeError,getattr(h.hou,'Error',RuntimeError)):pass
         node.addEventCallback(events,changed)
         _watchers[key]=changed
+
+
+def unwatch(root):
+    from . import houdini as h
+    root_sid = root.sessionId()
+    to_remove = [key for key in tuple(_watchers) if key[0] == root_sid]
+    if not to_remove:
+        return
+    if hasattr(h.hou, 'nodeBySessionId'):
+        for key in to_remove:
+            cb = _watchers.pop(key, None)
+            _flag_states.pop(key, None)
+            node = h.hou.nodeBySessionId(key[1])
+            if node is not None and cb is not None and hasattr(node, 'eventCallbacks'):
+                try:
+                    for events, existing_cb in node.eventCallbacks():
+                        if existing_cb is cb:
+                            node.removeEventCallback(events, existing_cb)
+                except Exception:
+                    pass
+    else:
+        for key in to_remove:
+            cb = _watchers.pop(key, None)
+            _flag_states.pop(key, None)
+        if hasattr(h.hou, 'nodeEventType'):
+            for node in editable_tree(h.network(root)):
+                try:
+                    for events, existing_cb in node.eventCallbacks():
+                        if existing_cb in _watchers.values():
+                            continue
+                        if getattr(existing_cb, '__qualname__', '').startswith('watch.<locals>.changed'):
+                            node.removeEventCallback(events, existing_cb)
+                except Exception:
+                    pass
 
 
 def clear():

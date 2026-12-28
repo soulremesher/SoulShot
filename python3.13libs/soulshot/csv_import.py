@@ -80,13 +80,8 @@ def _detect_delimiter(text):
             in_quotes = not in_quotes
         elif not in_quotes and ch in counts:
             counts[ch] += 1
-    if counts[','] > 0:
-        return ','
-    if counts[';'] > 0 and counts[';'] >= counts['\t']:
-        return ';'
-    if counts['\t'] > 0:
-        return '\t'
-    return ','
+    best_delim = max((',', ';', '\t'), key=lambda d: (counts[d], d == ','))
+    return best_delim if counts[best_delim] > 0 else ','
 
 
 def _find_column(normalized_headers, candidates):
@@ -187,7 +182,15 @@ def parse_csv_text(text, source=''):
                 if desc:
                     current['descriptions'].append(desc)
                 if frames_val is not None:
+                    if current['duration'] is None and len(current['sources']) > len(parts):
+                        warnings.append(
+                            f"Row {line_no} ({raw_shot!r}): continuous shot mixes blank and explicit Frames; summing explicit values."
+                        )
                     current['duration'] = (current['duration'] or 0) + frames_val
+                elif current['duration'] is not None:
+                    warnings.append(
+                        f"Row {line_no} ({raw_shot!r}): continuous shot has blank Frames while preceding part has {current['duration']}f."
+                    )
                 if not current['scene'] and scene_val:
                     current['scene'] = scene_val
                 if not current['scene_title'] and title_val:
@@ -245,10 +248,19 @@ def parse_csv(path):
     if not file_path.is_file():
         raise ValueError('CSV file not found: ' + str(file_path))
     raw_bytes = file_path.read_bytes()
-    try:
-        text = raw_bytes.decode('utf-8-sig')
-    except UnicodeDecodeError:
-        text = raw_bytes.decode('cp1252')
+    if raw_bytes.startswith((b'\xff\xfe', b'\xfe\xff')):
+        try:
+            text = raw_bytes.decode('utf-16')
+        except UnicodeDecodeError as exc:
+            raise ValueError(f'Could not decode UTF-16 CSV file: {exc}') from exc
+    else:
+        try:
+            text = raw_bytes.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            try:
+                text = raw_bytes.decode('cp1252')
+            except UnicodeDecodeError as exc:
+                raise ValueError(f'Could not decode CSV file encoding: {exc}') from exc
     return parse_csv_text(text, source=str(file_path))
 
 

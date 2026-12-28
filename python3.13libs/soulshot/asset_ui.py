@@ -104,7 +104,7 @@ class CharactersPage(QtWidgets.QWidget):
         super().__init__();self.panel=panel;self.busy=False
         layout=QtWidgets.QVBoxLayout(self);layout.setContentsMargins(10,12,10,10);layout.setSpacing(10)
         title=QtWidgets.QLabel('Characters');ui_style.heading(title);layout.addWidget(title)
-        self.registry=QtWidgets.QTreeWidget();self.registry.setHeaderLabels(['Character','USD Character','Rig']);self.registry.setRootIsDecorated(False);self.registry.setMinimumHeight(110);layout.addWidget(self.registry,1)
+        self.registry=QtWidgets.QTreeWidget();self.registry.setHeaderLabels(['Character','USD','Rig']);self.registry.setRootIsDecorated(False);self.registry.setMinimumHeight(110);layout.addWidget(self.registry,1)
         header=self.registry.header()
         header.setSectionResizeMode(0,QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1,QtWidgets.QHeaderView.ResizeMode.Stretch)
@@ -156,13 +156,21 @@ class CharactersPage(QtWidgets.QWidget):
             self.registry.setUpdatesEnabled(True);self.busy=False;self.selection_state()
     @h.construction
     def save_dialog(self,dialog):
+        from . import batch, obj_workspace
         root=self.root();value=dialog.value()
+        batch.assert_idle(optional(root,'topnet'))
         with h.hou.undos.group('Edit SoulShot character'),characters.mutation(root,'Character and shots'):
             characters.upsert(root,value)
             if dialog.inclusions is not None:
+                changed_any=False
                 for i in range(dialog.inclusions.topLevelItemCount()):
                     item=dialog.inclusions.topLevelItem(i)
-                    characters.assign(root,item.data(0,QtCore.Qt.ItemDataRole.UserRole),value.id,item.checkState(0)==QtCore.Qt.CheckState.Checked)
+                    changed_any=True
+                    characters.assign(root,item.data(0,QtCore.Qt.ItemDataRole.UserRole),value.id,
+                                      item.checkState(0)==QtCore.Qt.CheckState.Checked,sync_workspace=False)
+                if changed_any:
+                    obj_workspace.sync(root)
+                    h.organize(root)
         self.refresh()
         warnings=root.userData('soulshot.obj_warnings')
         if warnings:self.panel.message.setText(warnings)

@@ -202,13 +202,13 @@ class NavigationPie(QtWidgets.QDialog):
                 painter.setPen(pen);painter.setBrush(QtCore.Qt.BrushStyle.NoBrush);painter.drawPath(self._edges[i])
             ink=ui_style.readable(fill,c['text']) if self.isEnabled() else c['disabled']
             painter.setPen(QtGui.QPen(ink,1.4));painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-            anchor=self.center+self._directions[i]*((self.outer+self.inner)/2+4*self.scale)
+            anchor=self.center+self._directions[i]*((self.outer+self.inner)/2+5*self.scale)
             icon_id=self.icons[i] if self.icons and i<len(self.icons) else i
-            draw_icon(painter,QtCore.QRectF(anchor.x()-icon/2,anchor.y()-icon-fh/2-5*self.scale,icon,icon),icon_id)
+            draw_icon(painter,QtCore.QRectF(anchor.x()-icon/2,anchor.y()-icon-fh/2-7*self.scale,icon,icon),icon_id)
             painter.setPen(ink)
             align=QtCore.Qt.AlignmentFlag.AlignCenter
-            painter.drawText(QtCore.QRectF(anchor.x()-42*self.scale,anchor.y()-fh/2,84*self.scale,fh),align,str(i+1))
-            text_rect=QtCore.QRectF(anchor.x()-49*self.scale,anchor.y()+fh/2+3*self.scale,98*self.scale,2*fh+2*self.scale)
+            painter.drawText(QtCore.QRectF(anchor.x()-40*self.scale,anchor.y()-fh/2-4*self.scale,80*self.scale,fh),align,str(i+1))
+            text_rect=QtCore.QRectF(anchor.x()-42*self.scale,anchor.y()+fh/2-1*self.scale,84*self.scale,2*fh+2*self.scale)
             painter.drawText(text_rect,QtCore.Qt.AlignmentFlag.AlignHCenter|QtCore.Qt.AlignmentFlag.AlignTop|QtCore.Qt.TextFlag.TextWordWrap,label)
             painter.restore()
         hub=self.inner-6*self.scale

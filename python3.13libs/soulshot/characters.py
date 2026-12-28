@@ -1,7 +1,7 @@
 """Central USD registry; independent shot references and retained animation layers."""
 from contextlib import contextmanager
 import hou
-from .pipeline import color as section_color
+from .theme import frame_color as section_color
 from . import houdini as h, pipeline
 from .graph import optional
 
@@ -52,6 +52,11 @@ def mutation(root,title):
                         if node.userData(key) is not None:node.destroyUserData(key)
                     else:node.setUserData(key,value)
             h._node_cache.clear()
+            try:
+                from . import obj_workspace
+                obj_workspace.sync(root, do_organize=False)
+            except Exception:
+                pass
             raise
 
 def ensure_source(root,character):
@@ -72,7 +77,7 @@ def detach(node,disabled):
         pipeline.set_bypass(node,saved=='1');node.destroyUserData(key)
 
 def sync_shot(root,shot):
-    for character in h.load(root).characters:
+    for character in h._read(root).characters:
         ref=optional(root,reference_role(character.id,shot.id));anim=optional(root,animation_role(character.id,shot.id))
         if character.id not in shot.characters:
             detach(ref,True);detach(anim,True);continue
@@ -98,7 +103,9 @@ def sync_shot(root,shot):
 @h.construction
 def upsert(root,character):
     from dataclasses import replace
+    from . import batch
     from .paths import automatic_alias,variable_roots
+    batch.assert_idle(optional(root,'topnet'))
     roots=variable_roots()
     character=replace(character,path=automatic_alias(character.path,roots),rig_path=automatic_alias(character.rig_path,roots))
     project=h.load(root);existing=next((c for c in project.characters if c.id==character.id),None)
@@ -121,7 +128,7 @@ def upsert(root,character):
     return character.id
 
 @h.construction
-def assign(root,shot_id,character_id,value):
+def assign(root,shot_id,character_id,value,sync_workspace=True):
     if type(value) is not bool:raise ValueError('Invalid character selection.')
     project=h.load(root);shot=project.shot(shot_id)
     if character_id not in {c.id for c in project.characters}:raise ValueError('Unknown character.')
@@ -131,7 +138,11 @@ def assign(root,shot_id,character_id,value):
     with mutation(root,'Soul Shot character assignment'):
         if value:shot.characters.append(character_id)
         else:shot.characters.remove(character_id)
-        h.save(root,project);sync_shot(root,shot);h.organize(root)
+        h.save(root,project);sync_shot(root,shot)
+        if sync_workspace:
+            from . import obj_workspace
+            obj_workspace.sync(root,do_organize=False)
+            h.organize(root)
 
 @h.construction
 def remove(root,character_id):
@@ -151,7 +162,7 @@ def remove(root,character_id):
         obj_workspace.sync(root)
 
 def organize(root):
-    owner=h.load(root).id
+    owner=h._read(root).id
     nodes=[n for n in h.network(root).children() if n.userData(h.OWNER)==owner and (n.userData(h.ROLE) or '').startswith('character_source:')]
     if not nodes:return
     frames=[f for f in h.network(root).networkBoxes() if f.name().startswith(root.name()+'__box_base_')]
@@ -161,14 +172,22 @@ def organize(root):
     cell=max(4,max(n.size()[0] for n in nodes)+2)
     row=max(3,max(n.size()[1] for n in nodes)+2)
     ordered=sorted(nodes,key=lambda n:n.name())
-    for index,node in enumerate(ordered):node.setPosition(hou.Vector2((cell*(index%columns),-row*(index//columns))))
+    total_w=(columns-1)*cell+max(n.size()[0] for n in nodes)
+    rows_count=(len(ordered)+columns-1)//columns
+    origin_x=axis-total_w/2
+    origin_y=top+4+row*(rows_count-1)+1.0
+    for index,node in enumerate(ordered):
+        node.setPosition(hou.Vector2((origin_x+cell*(index%columns),origin_y-row*(index//columns))))
     h.box(root,'box_characters','CHARACTERS',section_color('camera_anim'),nodes)
     box_name=(root.name()+'__box_characters') if h.is_flat(root) else 'box_characters'
     frame=h.network(root).findNetworkBox(box_name)
     if frame is None:return
-    delta=hou.Vector2((axis-frame.position()[0]-frame.size()[0]/2,top+4-frame.position()[1]))
-    for node in nodes:node.setPosition(node.position()+delta)
-    h.box(root,'box_characters','CHARACTERS',section_color('camera_anim'),nodes)
+    dx=axis-(frame.position()[0]+frame.size()[0]/2)
+    dy=(top+4)-frame.position()[1]
+    if abs(dx)>0.001 or abs(dy)>0.001:
+        delta=hou.Vector2((dx,dy))
+        for node in nodes:node.setPosition(node.position()+delta)
+        h.box(root,'box_characters','CHARACTERS',section_color('camera_anim'),nodes)
 
 
 def path_edited(root,node,new_path):

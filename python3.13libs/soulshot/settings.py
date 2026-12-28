@@ -1,9 +1,9 @@
 """One pure resolver for scene defaults, legacy fields and sparse shot overrides."""
-from copy import deepcopy
 import math
 import re
 
 _CONTROL_CHAR_RE = re.compile(r'[\x00-\x08\x0b-\x1f]')
+_SINGLE_LINE_CTRL_RE = re.compile(r'[\x00-\x1f]')
 
 KARMA_DEFAULTS = dict(samples=64, min_samples=16, variance_threshold=0.1,
                       denoise=False, denoiser='')
@@ -46,7 +46,7 @@ def validate_farm(values):
             if type(value) is not bool:
                 raise ValueError('Skip comp on farm must be true or false.')
         elif key in ('client_group', 'comp_client_group', 'snapshot_dir', 'scheduler_node'):
-            if not isinstance(value, str) or _CONTROL_CHAR_RE.search(value):
+            if not isinstance(value, str) or _SINGLE_LINE_CTRL_RE.search(value):
                 raise ValueError(f'{key} must be text without control characters.')
             if key == 'snapshot_dir' and any(c in value for c in '`\n\r'):
                 raise ValueError('Snapshot folder cannot contain expressions or newlines.')
@@ -75,7 +75,7 @@ def validate_karma(values):
         elif key == 'denoise':
             if type(value) is not bool: raise ValueError('Denoising must be boolean.')
         elif key == 'denoiser':
-            if not isinstance(value, str): raise ValueError('Denoiser must be a native menu token.')
+            if not isinstance(value, str) or _SINGLE_LINE_CTRL_RE.search(value): raise ValueError('Denoiser must be a native menu token.')
 
 
 def validate_overrides(values):

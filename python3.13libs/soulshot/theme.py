@@ -37,11 +37,14 @@ def color(key):
             return tuple(hou.ui.colorFromName(resource).rgb())
     except Exception:
         pass
-    from PySide6 import QtGui, QtWidgets
-    app = QtWidgets.QApplication.instance()
-    palette = app.palette() if app else QtGui.QPalette()
-    qcolor = palette.color(getattr(QtGui.QPalette.ColorRole, role))
-    return qcolor.redF(), qcolor.greenF(), qcolor.blueF()
+    try:
+        from PySide6 import QtGui, QtWidgets
+        app = QtWidgets.QApplication.instance()
+        palette = app.palette() if app else QtGui.QPalette()
+        qcolor = palette.color(getattr(QtGui.QPalette.ColorRole, role))
+        return qcolor.redF(), qcolor.greenF(), qcolor.blueF()
+    except ImportError:
+        return _HARMONIZED.get(key, (0.36, 0.38, 0.42))
 
 
 def frame_color(key):

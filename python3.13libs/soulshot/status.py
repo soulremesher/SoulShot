@@ -6,8 +6,8 @@ SECTION = {'Pending':'layout', 'In Progress':'camera_anim',
 
 def label(value):
     # Preserve older stage names and user-defined labels until explicitly edited.
-    return value.strip() or 'Pending'
+    return (value or '').strip() or 'Pending'
 
 
 def is_omitted(value):
-    return label(value) == OMITTED
+    return label(value).casefold() == OMITTED.casefold()

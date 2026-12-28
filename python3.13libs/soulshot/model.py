@@ -20,6 +20,7 @@ def validate_types(value, strings, integers, booleans=()):
 
 
 _CONTROL_CHAR_RE = re.compile(r'[\x00-\x08\x0b-\x1f]')
+_SINGLE_LINE_CTRL_RE = re.compile(r'[\x00-\x1f]')
 _NON_WORD_RE = re.compile(r'[^a-zA-Z0-9_-]+')
 _RESERVED_NAMES = frozenset({'CON', 'PRN', 'AUX', 'NUL', *[f'COM{i}' for i in range(1,10)], *[f'LPT{i}' for i in range(1,10)]})
 _ID_RE = re.compile(r'^[a-f0-9]{12}$')
@@ -34,11 +35,45 @@ def identifier():
 
 def slug(value):
     value = _NON_WORD_RE.sub('_', value.strip()).strip('_')
-    if not value or value in {'.', '..'}:
+    if not value or value in {'.', '..'} or not any(ch.isalnum() for ch in value):
         raise ValueError('Use a name containing at least one letter or number.')
     if value.upper() in _RESERVED_NAMES:
         value = 'shot_' + value
     return value
+
+
+def node_slug(value):
+    """Houdini-safe node name segment (hyphens are disallowed in node names)."""
+    return slug(value).replace('-', '_')
+
+
+def validate_inheritance_cycles(by_id):
+    """Validate section-scoped shot inheritance without false cross-section cycles."""
+    visiting = set()
+    done = set()
+
+    def visit(sid, section):
+        state = (sid, section)
+        if state in visiting:
+            raise ValueError('Shot inheritance cannot contain a cycle.')
+        if state in done:
+            return
+        visiting.add(state)
+        source = by_id[sid].inherit.get(section)
+        if source is not None:
+            if source not in by_id:
+                raise ValueError('The inherited source shot no longer exists.')
+            visit(source, section)
+        visiting.remove(state)
+        done.add(state)
+
+    for sid, shot in by_id.items():
+        for section, source in shot.inherit.items():
+            if section not in ('layout', 'shading', 'lighting'):
+                raise ValueError('Invalid inheritance source or section.')
+            if source not in by_id:
+                raise ValueError('Invalid inheritance source or section.')
+            visit(sid, section)
 
 
 @dataclass
@@ -93,6 +128,9 @@ class Shot:
         validate_types(self, ('name','id','key','camera','obj_camera','description','status'),
                        ('start','duration','handles_before','handles_after','width','height',
                         'render_version','comp_version'), ('render_enabled','comp_enabled','preview_enabled','cryptomatte','autofocus'))
+        for field_name in ('name', 'status', 'camera', 'obj_camera'):
+            if _SINGLE_LINE_CTRL_RE.search(getattr(self, field_name)):
+                raise ValueError(f'{field_name} cannot contain newlines or control characters.')
         if not isinstance(self.characters,list) or any(not isinstance(v,str) for v in self.characters) or len(set(self.characters))!=len(self.characters):
             raise ValueError('Invalid character assignments.')
         from .pipeline import KEYS
@@ -147,6 +185,9 @@ class Character:
 
     def validate(self):
         validate_types(self,('name','path','id','key','rig_path'),())
+        for field_name in ('name', 'path', 'rig_path'):
+            if _SINGLE_LINE_CTRL_RE.search(getattr(self, field_name)):
+                raise ValueError(f'{field_name} cannot contain newlines or control characters.')
         slug(self.name)
         if not self.path.strip():raise ValueError('Enter a character USD path.')
         if not _ID_RE.match(self.id):raise ValueError('Invalid character ID.')
@@ -194,14 +235,15 @@ class Project:
 
     def validate(self):
         validate_types(self, ('name','output_root','id','key','active'),
-                       ('schema','settings_version','start','width','height'), ('base_enabled','crypto_primitives','crypto_materials'))
+                       ('schema','pipeline_version','settings_version','start','width','height'), ('base_enabled','crypto_primitives','crypto_materials'))
+        for field_name in ('name', 'output_root', 'key', 'active'):
+            if _SINGLE_LINE_CTRL_RE.search(getattr(self, field_name)):
+                raise ValueError(f'{field_name} cannot contain newlines or control characters.')
         if self.global_aovs is not None and (not isinstance(self.global_aovs,dict) or any(not isinstance(k,str) or type(v) is not bool for k,v in self.global_aovs.items())):
             raise ValueError('Invalid project AOV selection.')
         from .settings import resolve_shot_settings, validate_karma, validate_farm
         validate_karma(self.karma)
         validate_farm(self.farm)
-        for shot in self.shots:
-            resolve_shot_settings(self, shot)
         if self.render_engine not in ('cpu', 'xpu'):
             raise ValueError('Choose Karma CPU or XPU.')
         if self.schema != 1 or not _ID_RE.match(self.id) or slug(self.key) != self.key:
@@ -217,6 +259,7 @@ class Project:
             raise ValueError("Choose a render output folder.")
         if self.fps <= 0 or min(self.width, self.height) < 1:
             raise ValueError("FPS and project resolution must be positive.")
+        resolve_shot_settings(self)
         if len({s.id for s in self.shots}) != len(self.shots):
             raise ValueError("Duplicate shot IDs.")
         if len({s.key.casefold() for s in self.shots}) != len(self.shots):
@@ -230,18 +273,9 @@ class Project:
         for shot in self.shots:
             shot.validate()
             if not set(shot.characters)<=ids:raise ValueError('Unknown character assignment.')
+            resolve_shot_settings(self, shot)
         by_id={s.id:s for s in self.shots}
-        done=set();visiting=set()
-        def visit(sid):
-            if sid in visiting: raise ValueError('Shot inheritance cannot contain a cycle.')
-            if sid in done: return
-            visiting.add(sid)
-            for section,source in by_id[sid].inherit.items():
-                if section not in ('layout','shading','lighting') or source not in by_id:
-                    raise ValueError('Invalid inheritance source or section.')
-                visit(source)
-            visiting.remove(sid);done.add(sid)
-        for sid in by_id: visit(sid)
+        validate_inheritance_cycles(by_id)
         if self.active and self.active not in {s.id for s in self.shots}:
             raise ValueError("Active shot is missing.")
 
@@ -253,17 +287,33 @@ class Project:
         return json.dumps(data, ensure_ascii=False, sort_keys=True)
 
     @classmethod
-    def loads(cls, text):
-        data = json.loads(text)
+    def from_dict(cls, data):
         if not isinstance(data, dict) or data.get("schema") != 1:
             raise ValueError("Unsupported Soul Shot project version.")
-        data.setdefault("settings_version", 0)
-        data["shots"] = [Shot(**s) for s in data["shots"]]
-        data["characters"] = [Character(**c) for c in data.get("characters",[])]
-        data.setdefault("farm", {})
-        project = cls(**data)
+        raw_shots = data.get("shots")
+        if not isinstance(raw_shots, list):
+            raise ValueError("Project shots must be a list.")
+        raw_chars = data.get("characters", [])
+        if not isinstance(raw_chars, list):
+            raise ValueError("Project characters must be a list.")
+        copied = dict(data)
+        copied.setdefault("settings_version", 0)
+        copied.setdefault("farm", {})
+        try:
+            copied["shots"] = [Shot(**s) for s in raw_shots]
+            copied["characters"] = [Character(**c) for c in raw_chars]
+            project = cls(**copied)
+        except TypeError as exc:
+            raise ValueError(f"Malformed Soul Shot project data: {exc}") from exc
         project.validate()
         return project
+
+    @classmethod
+    def loads(cls, text):
+        if not isinstance(text, (str, bytes, bytearray)):
+            raise ValueError("Soul Shot project metadata is missing or unreadable.")
+        data = json.loads(text)
+        return cls.from_dict(data)
 
     def output(self, shot, kind="render", frame="$F4"):
         if kind not in {"render", "comp"}:

@@ -85,7 +85,7 @@ def ensure(root,shot,legacy_project=None):
         resolution=tuple(effective["resolution"])
         res=node.parmTuple('res')
         if res is None:raise h.CompatibilityError(node.path()+': missing resolution tuple')
-        if tuple(res.eval() or ())!=resolution or getattr(res,'keyframes',lambda:())():
+        if tuple(res.eval() or ())!=resolution or (hasattr(res,'__iter__') and any(getattr(p,'keyframes',lambda:())() for p in res)):
             res.deleteAllKeyframes()
             res.set(resolution)
         aspect=h.parameter(node,('aspect',))
@@ -180,7 +180,9 @@ def begin_render(node):
     if shot is None:raise hou.NodeError('SoulShot preview shot is missing.')
     manifest=node.userData('soulshot.preview_manifest')
     if manifest:
-        path=node.userData('soulshot.preview_manifest_resolved') or hou.expandString(manifest)
+        expanded=hou.expandString(manifest)
+        resolved=node.userData('soulshot.preview_manifest_resolved')
+        path=expanded if (expanded and '$' not in expanded and Path(expanded).is_file()) else (resolved or expanded)
         data=files.load(path)
         for name,value in data.get('path_variables',{}).items():hou.putenv(name,value)
         if data['status']=='complete' or Path(data['output']).exists():

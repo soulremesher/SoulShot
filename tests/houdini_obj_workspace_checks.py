@@ -1,6 +1,7 @@
 """Optional fixture: run ONLY in an empty disposable HIP. Writes/reloads test files."""
 import hou
 from pathlib import Path
+import tempfile
 from dataclasses import replace
 from pxr import Usd,UsdGeom
 from soulshot import houdini as h
@@ -19,11 +20,12 @@ original=h.tagged(root,'camera_anim:'+shot.id)
 print('NATIVE FOCAL PARMS',[(p.name(),p.eval()) for p in original.parms() if 'focal' in p.name().lower()],flush=True)
 original.parm('focalLength').set(71)
 assert abs(cam.parm('focal').eval()-71)<.001
-asset=Path(hou.expandString('$HIP/obj_char_0163.usda'))
+_tmp = Path(tempfile.mkdtemp(prefix='soulshot_obj_check_'))
+asset=_tmp/'obj_char_0163.usda'
 usd=Usd.Stage.CreateNew(str(asset));prim=UsdGeom.Xform.Define(usd,'/Character');usd.SetDefaultPrim(prim.GetPrim());usd.GetRootLayer().Save()
 character=Character('Test',str(asset));characters.upsert(root,character);characters.assign(root,shot.id,character.id,True)
 geo=find('obj_animation:');assert not geo.children()
-rig_file=Path(hou.expandString('$HIP/character_rig_0174.bgeo.sc'))
+rig_file=_tmp/'character_rig_0174.bgeo.sc'
 rig_geo=hou.Geometry();rig_geo.createPoint();rig_geo.saveToFile(str(rig_file))
 character=replace(character,rig_path=str(rig_file));characters.upsert(root,character)
 rig=next(n for n in geo.children() if n.userData(h.ROLE)=='obj_rig:'+character.id+':'+shot.id)
@@ -68,7 +70,7 @@ for frame,value in ((1,40),(2,80)):
 foreign=obj.createNode('geo','UNRELATED_OBJ',run_init_scripts=False)
 foreign.createNode('null','KEEP_ME')
 cam.destroy()
-savepath=Path(hou.expandString('$HIP/obj_reload_0163.hip'))
+savepath=_tmp/'obj_reload_0163.hip'
 hou.hipFile.save(str(savepath));hou.hipFile.load(str(savepath),suppress_save_prompt=True)
 root=h.scene_root();project=h.load(root);shot=project.shots[0];obj=hou.node('/obj')
 cam=find('obj_mirror:');geo=find('obj_animation:');artist=geo.node('MY_ANIMATION')

@@ -42,13 +42,18 @@ def optional_control(node,names=(),labels=(),inventory=None):
             parm=node.parm(name)
             if parm is not None:return parm
         if not labels:return None
-    if isinstance(inventory,dict):
-        by_name=inventory;parms=tuple(inventory.values())
+        parms=tuple(node.parms())
+    elif isinstance(inventory,dict):
+        for name in names:
+            if name in inventory:return inventory[name]
+        if not labels:return None
+        parms=tuple(inventory.values())
     else:
-        parms=tuple(node.parms()) if inventory is None else tuple(inventory)
+        parms=tuple(inventory)
         by_name={parm.name():parm for parm in parms}
-    for name in names:
-        if name in by_name:return by_name[name]
+        for name in names:
+            if name in by_name:return by_name[name]
+        if not labels:return None
     normalize=lambda text:' '.join(text.replace('&','').replace(':','').casefold().split())
     accepted={normalize(label) for label in labels}
     matches=[parm for parm in parms if normalize(parm.parmTemplate().label()) in accepted]
@@ -98,7 +103,7 @@ def synchronize(root,shot,fresh=False,legacy_project=None):
     output=optional(root,'comp_output:'+shot.id)
     if output is not None:
         rp.dwab(output,('vm_image_exr_compression','image_exr_compression'))
-        parm=h.parameter(output,('picture','filename','outputfile'),('Output Picture','Output File','File Name'))
+        parm=h.parameter(output,('picture','filename','outputfile','copoutput'),('Output Picture','Output File','File Name'))
         legacy_comps=[project.output(shot,'comp')]
         if legacy_project is not None and legacy_shot is not None:
             legacy_comps.append(legacy_project.output(legacy_shot,'comp'))

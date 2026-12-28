@@ -14,7 +14,10 @@ from .graph import optional
 
 APPLIED = 'soulshot.applied_settings'
 _cpu_samples={}
+_catalog_cache=None
 _NON_VALUE_TEMPLATE_NAMES=('Button','Folder','FolderSet','Label','Separator','Data','String')
+_NON_VALUE_TX_NAMES=('Button','Folder','FolderSet','Label','Separator','Data')
+_NON_VALUE_TYPES_CACHE={}
 
 
 def _set_parm(parm, value):
@@ -35,7 +38,13 @@ def _is_non_value(parm, names=_NON_VALUE_TEMPLATE_NAMES):
     t=template.type() if hasattr(template,'type') else None
     types=getattr(hou,'parmTemplateType',None)
     if types is None or t is None:return False
-    return any(t==getattr(types,name,None) for name in names if hasattr(types,name))
+    cache_key=(id(types),names)
+    cached=_NON_VALUE_TYPES_CACHE.get(cache_key)
+    if cached is None:
+        cached=frozenset(getattr(types,name) for name in names if hasattr(types,name))
+        if len(_NON_VALUE_TYPES_CACHE)>16:_NON_VALUE_TYPES_CACHE.clear()
+        _NON_VALUE_TYPES_CACHE[cache_key]=cached
+    return t in cached
 
 
 def sampling_parm(node, engine):
@@ -141,13 +150,18 @@ def adopt(root,shot_ids=None):
             project.global_aovs = {n: v for n, _, v in aovs.available(root, source.id)}
             project.crypto_primitives, project.crypto_materials = aovs.crypto_state(root, source.id)
     observed={}
+    baseline = resolve_shot_settings(project)
     for shot, node in records:
         raw_current = snapshot(node)
         current = _sanitize_karma(raw_current)
         observed[node.sessionId()]=raw_current
-        previous = json.loads(node.userData(APPLIED) or '{}')
+        try:
+            previous = json.loads(node.userData(APPLIED) or '{}')
+            if not isinstance(previous, dict):
+                previous = {}
+        except (ValueError, TypeError):
+            previous = {}
         expected = resolve_shot_settings(project, shot)
-        baseline = resolve_shot_settings(project)
         for key, value in current.items():
             if key == 'denoiser' and not current['denoise']: continue  # retain remembered method
             changed = (legacy and value != expected['karma'][key]) or (not legacy and key in previous and raw_current.get(key) != previous[key])
@@ -156,8 +170,13 @@ def adopt(root,shot_ids=None):
                     shot.overrides.pop('karma.' + key, None)
                 else:
                     shot.overrides['karma.' + key] = value
-        if 'karma.min_samples' in shot.overrides and shot.overrides['karma.min_samples'] > resolve_shot_settings(project, shot)['karma']['samples']:
-            shot.overrides['karma.min_samples'] = resolve_shot_settings(project, shot)['karma']['samples']
+        eff_samples = shot.overrides.get('karma.samples', baseline['karma']['samples'])
+        eff_min = shot.overrides.get('karma.min_samples', baseline['karma']['min_samples'])
+        if eff_min > eff_samples:
+            if eff_samples == baseline['karma']['min_samples']:
+                shot.overrides.pop('karma.min_samples', None)
+            else:
+                shot.overrides['karma.min_samples'] = eff_samples
         if legacy:
             for name, _, on in aovs.available(root, shot.id):
                 if name != 'dooutputcs' and on != expected['aovs'].get(name, on): shot.overrides['aovs.' + name] = on
@@ -223,7 +242,7 @@ def transaction(root,shot_ids=None):
             for key in ('soulshot.render_fields','soulshot.applied_settings','soulshot.crypto_expression','soulshot.comp_source','soulshot.comp_timing_warning','soulshot.preview_manifest','soulshot.preview_manifest_resolved','soulshot.preview_manual_picture','soulshot.preview_root'):
                 user_data_records.append((node, key, node.userData(key)))
             for parm in node.parms():
-                if getattr(parm,'isLocked',lambda:False)() or _is_non_value(parm,('Button','Folder','FolderSet','Label','Separator','Data')):
+                if getattr(parm,'isLocked',lambda:False)() or _is_non_value(parm,_NON_VALUE_TX_NAMES):
                     continue
                 keys = parm.keyframes() if hasattr(parm,'keyframes') else ()
                 is_string = parm.parmTemplate().type() == hou.parmTemplateType.String and not keys
@@ -250,21 +269,26 @@ def transaction(root,shot_ids=None):
                 except Exception:pass
             for node, key, val in reversed(user_data_records):
                 try:
-                    if val is None:node.destroyUserData(key)
+                    if val is None:
+                        if node.userData(key) is not None:
+                            node.destroyUserData(key)
                     else:node.setUserData(key,val)
                 except Exception:pass
             for parm, keys, value, is_string in records:
-                if getattr(parm,'isLocked',lambda:False)():continue
-                cur_keys = parm.keyframes() if hasattr(parm,'keyframes') else ()
-                if cur_keys == keys:
-                    if keys:continue
-                    try:
-                        cur_val = parm.unexpandedString() if is_string else parm.eval()
-                        if cur_val == value:continue
-                    except Exception:pass
-                parm.deleteAllKeyframes()
-                if keys: parm.setKeyframes(keys)
-                else: _set_parm(parm, value)
+                try:
+                    if getattr(parm,'isLocked',lambda:False)():continue
+                    cur_keys = parm.keyframes() if hasattr(parm,'keyframes') else ()
+                    if cur_keys == keys:
+                        if keys:continue
+                        try:
+                            cur_val = parm.unexpandedString() if is_string else parm.eval()
+                            if cur_val == value:continue
+                        except Exception:pass
+                    parm.deleteAllKeyframes()
+                    if keys: parm.setKeyframes(keys)
+                    else: _set_parm(parm, value)
+                except Exception:
+                    continue
             for scope in h._role_scopes.values():
                 roles=scope.get('roles')
                 if roles:
@@ -306,66 +330,81 @@ def save_scene(root, updated):
         if hou.fps() != working.fps: set_fps(working.fps)
         root_renamed = False
         renamed_containers = False
-        if working.name != before.name:
-            from .model import slug
-            new_slug = slug(working.name)
-            old_root_name = root.name()
-            if old_root_name.startswith('OUT_BASE_') and old_root_name != 'OUT_BASE_' + new_slug:
-                root.setName('OUT_BASE_' + new_slug, unique_name=True)
-                root_renamed = root.name() != old_root_name
-                renamed_containers = renamed_containers or root_renamed
-                if root_renamed and h.is_flat(root):
-                    net = h.network(root)
-                    old_prefix = old_root_name + '__'
-                    new_prefix = root.name() + '__'
-                    for box in tuple(net.networkBoxes()):
-                        if box.name().startswith(old_prefix):
-                            if hasattr(box, 'setName'):
-                                box.setName(new_prefix + box.name()[len(old_prefix):])
-                            else:
-                                box.destroy()
-                    if hasattr(net, 'stickyNotes'):
-                        notes = tuple(net.stickyNotes())
-                    else:
-                        notes = tuple(getattr(net, 'notes', ()))
-                    for note in notes:
-                        if note.name().startswith(old_prefix):
-                            if hasattr(note, 'setName'):
-                                note.setName(new_prefix + note.name()[len(old_prefix):])
-                            else:
-                                note.destroy()
-            for role, prefix in (('topnet', 'BATCH_'), ('preview_outputs', 'PREVIEW_')):
-                container = optional(root, role)
-                if container is not None and container.name().startswith(prefix) and container.name() != prefix + new_slug:
-                    prev_name = container.name()
-                    container.setName(prefix + new_slug, unique_name=True)
-                    if container.name() != prev_name:
-                        renamed_containers = True
-        h.save(root, working)
-        scene_output_changed = working.key != before.key or working.name != before.name
-        for shot in working.shots:
-            prior = before.find_shot(shot.id)
-            old = resolve_shot_settings(before, prior) if prior is not None else None
-            new = resolve_shot_settings(working, shot)
-            if old is None or scene_output_changed or any(old[key] != new[key] for key in ('output_root','karma','aovs','crypto')):
-                h.update_output_parameters(root, shot, legacy_project=before)
-        if renamed_containers:
-            for node in h.managed_nodes(root):
-                role = node.userData(h.ROLE) or ''
-                if role.startswith(('batch_render:', 'batch_comp:', 'batch_preview:')):
-                    external = node.parm('useexternalhip')
-                    if external is not None and external.evalAsInt():
-                        continue
-                    shot_id = role.rsplit(':', 1)[-1]
-                    target_role = ('render:' if role.startswith('batch_render:') else
-                                   'comp_output:' if role.startswith('batch_comp:') else 'preview:') + shot_id
-                    target = optional(root, target_role)
-                    ropparm = node.parm('roppath')
-                    if target is not None and ropparm is not None and ropparm.unexpandedString() != target.path():
-                        ropparm.set(target.path())
-            if root_renamed:
-                h.organize(root)
-        h.publish_options(root)
+        renamed_boxes = []
+        renamed_notes = []
+        try:
+            if working.name != before.name:
+                from .model import slug
+                new_slug = slug(working.name)
+                old_root_name = root.name()
+                if old_root_name.startswith('OUT_BASE_') and old_root_name != 'OUT_BASE_' + new_slug:
+                    root.setName('OUT_BASE_' + new_slug, unique_name=True)
+                    root_renamed = root.name() != old_root_name
+                    renamed_containers = renamed_containers or root_renamed
+                    if root_renamed and h.is_flat(root):
+                        net = h.network(root)
+                        old_prefix = old_root_name + '__'
+                        new_prefix = root.name() + '__'
+                        for box in tuple(net.networkBoxes()):
+                            if box.name().startswith(old_prefix):
+                                old_bname = box.name()
+                                if hasattr(box, 'setName'):
+                                    box.setName(new_prefix + old_bname[len(old_prefix):])
+                                    renamed_boxes.append((box, old_bname))
+                                else:
+                                    box.destroy()
+                        if hasattr(net, 'stickyNotes'):
+                            notes = tuple(net.stickyNotes())
+                        else:
+                            notes = tuple(getattr(net, 'notes', ()))
+                        for note in notes:
+                            if note.name().startswith(old_prefix):
+                                old_nname = note.name()
+                                if hasattr(note, 'setName'):
+                                    note.setName(new_prefix + old_nname[len(old_prefix):])
+                                    renamed_notes.append((note, old_nname))
+                                else:
+                                    note.destroy()
+                for role, prefix in (('topnet', 'BATCH_'), ('preview_outputs', 'PREVIEW_')):
+                    container = optional(root, role)
+                    if container is not None and container.name().startswith(prefix) and container.name() != prefix + new_slug:
+                        prev_name = container.name()
+                        container.setName(prefix + new_slug, unique_name=True)
+                        if container.name() != prev_name:
+                            renamed_containers = True
+            h.save(root, working)
+            scene_output_changed = working.key != before.key or working.name != before.name
+            for shot in working.shots:
+                prior = before.find_shot(shot.id)
+                old = resolve_shot_settings(before, prior) if prior is not None else None
+                new = resolve_shot_settings(working, shot)
+                if old is None or scene_output_changed or any(old[key] != new[key] for key in ('output_root','karma','aovs','crypto')):
+                    h.update_output_parameters(root, shot, legacy_project=before)
+            if renamed_containers:
+                for node in h.managed_nodes(root):
+                    role = node.userData(h.ROLE) or ''
+                    if role.startswith(('batch_render:', 'batch_comp:', 'batch_preview:')):
+                        external = node.parm('useexternalhip')
+                        if external is not None and external.evalAsInt():
+                            continue
+                        shot_id = role.rsplit(':', 1)[-1]
+                        target_role = ('render:' if role.startswith('batch_render:') else
+                                       'comp_output:' if role.startswith('batch_comp:') else 'preview:') + shot_id
+                        target = optional(root, target_role)
+                        ropparm = node.parm('roppath')
+                        if target is not None and ropparm is not None and ropparm.unexpandedString() != target.path():
+                            ropparm.set(target.path())
+                if root_renamed:
+                    h.organize(root)
+            h.publish_options(root)
+        except Exception:
+            for box, old_bname in renamed_boxes:
+                try: box.setName(old_bname)
+                except Exception: pass
+            for note, old_nname in renamed_notes:
+                try: note.setName(old_nname)
+                except Exception: pass
+            raise
 
 
 def set_fps(value):
@@ -374,6 +413,8 @@ def set_fps(value):
 
 
 def assert_writable(parm):
+    if getattr(parm, 'isLocked', lambda: False)():
+        raise h.CompatibilityError(parm.path() + ': parameter is locked. Unlock it before editing this property in SoulShot.')
     if parm.keyframes() or parm.getReferencedParm() != parm:
         raise h.CompatibilityError(parm.path() + ': animated/expression-driven native setting retained. Remove its native driver before editing this property in SoulShot.')
 
@@ -430,4 +471,6 @@ def interface_catalog(node=None):
 
 
 def clear_native_cache():
+    global _catalog_cache
     _cpu_samples.clear()
+    _catalog_cache=None

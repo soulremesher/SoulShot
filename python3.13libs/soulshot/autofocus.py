@@ -53,18 +53,20 @@ def apply(root, shot, previous=None):
             wires.append((native,0,source));native.setInput(0,focus)
             focus.setPosition(native.position()+hou.Vector2((0,1.25)))
             set_bypass(focus,True)
-        prim_parm=focus.parm('primpath')
-        if prim_parm is None: return False
+        prim_parm=h.parameter(focus,('primpath',),('Primitive Path',),required=False)
+        if prim_parm is None: return bool(created)
+        raw_path=prim_parm.unexpandedString() if hasattr(prim_parm,'unexpandedString') else prim_parm.evalAsString()
         path=prim_parm.evalAsString()
         old_path=path
+        has_prim_keys=bool(prim_parm.keyframes()) if hasattr(prim_parm,'keyframes') else False
         snippet=h.parameter(wrangle,('snippet','vexsnippet'),('VEXpression',)) if wrangle else None
-        old_code=snippet.evalAsString() if snippet else ''
+        old_code=(snippet.unexpandedString() if hasattr(snippet,'unexpandedString') else snippet.evalAsString()) if snippet else ''
         legacy='/SoulShotFocus/focus_'+shot.id
         managed=focus.userData('soulshot.focus_path')
         # Artist-authored target paths/code are not rewritten on upgrade or rename.
-        if path in (legacy,managed) and path!=new_target and (not snippet or
-                old_code in (VEX,code(path))):
-            set_parm(focus.parm('primpath'),new_target);path=new_target
+        if (not has_prim_keys and raw_path in (legacy,managed) and path!=new_target and (not snippet or
+                old_code in (VEX,code(path)))):
+            set_parm(prim_parm,new_target);path=new_target
         if focus.name()!=target_name(shot):
             names.append((focus,focus.name()))
             focus.setName(target_name(shot),unique_name=True)
@@ -89,8 +91,9 @@ def apply(root, shot, previous=None):
         elif old_path!=path and old_code==code(old_path):
             set_parm(snippet,code(path))
         pattern=h.parameter(wrangle,('primpattern',),('Primitives',))
+        raw_pattern=pattern.unexpandedString() if hasattr(pattern,'unexpandedString') else pattern.evalAsString()
         if wrangle in created or (previous is not None and shot.camera!=previous.camera and
-                                  pattern.evalAsString()==previous.camera):
+                                  raw_pattern==previous.camera):
             set_parm(pattern,shot.camera)
         # No repeated bypass writes: artists enable/disable these nodes themselves.
         return bool(created)

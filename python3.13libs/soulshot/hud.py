@@ -37,6 +37,8 @@ class ViewportHUD(QtWidgets.QWidget):
         self._item_gap = 8.0
         self._cached_width = 300
         self._cached_height = max(24, self.fontMetrics().height() + 10)
+        self._mask_size = None
+        self._size_key = None
         self.setFixedHeight(self._cached_height)
         self._data = None
 
@@ -52,7 +54,7 @@ class ViewportHUD(QtWidgets.QWidget):
 
         # Watchdog timer to ensure visibility and position inside the viewport
         self._poll_timer = QtCore.QTimer(self)
-        self._poll_timer.setInterval(1500)
+        self._poll_timer.setInterval(3000)
         self._poll_timer.timeout.connect(self._on_poll)
         self._poll_timer.start()
 
@@ -151,6 +153,19 @@ class ViewportHUD(QtWidgets.QWidget):
     def _recalculate_size(self):
         if not self._data:
             return
+        parent = self.parentWidget()
+        parent_w = parent.width() if parent is not None and isValid(parent) else 0
+        key = (
+            self._data['status'],
+            self._data['shot_name'],
+            self._data['range'],
+            self._data['cam'],
+            self._base_font.toString(),
+            parent_w,
+        )
+        if key == self._size_key and self.width() == self._cached_width:
+            return
+        self._size_key = key
         fm = self.fontMetrics()
         bfm = QtGui.QFontMetrics(self._bold_font)
         status_w = fm.horizontalAdvance(self._data['status']) + self._item_gap
@@ -158,8 +173,7 @@ class ViewportHUD(QtWidgets.QWidget):
         range_w = fm.horizontalAdvance(self._data['range']) + self._item_gap
         cam_w = fm.horizontalAdvance(self._data['cam']) + 2
         total_w = round(self._pad_x * 2 + self._dot_w + status_w + shot_w + range_w + cam_w + 3 * self._sep_w)
-        parent = self.parentWidget()
-        max_w = max(120, parent.width() - 20) if parent is not None and isValid(parent) and parent.width() > 40 else total_w
+        max_w = max(120, parent_w - 20) if parent_w > 40 else total_w
         self._cached_width = max(min(220, max_w), min(total_w, max_w))
         self.setFixedWidth(self._cached_width)
         self._update_mask()
@@ -168,8 +182,9 @@ class ViewportHUD(QtWidgets.QWidget):
         if not isValid(self):
             return
         w, h = self.width(), self.height()
-        if w <= 0 or h <= 0:
+        if w <= 0 or h <= 0 or (w, h) == self._mask_size:
             return
+        self._mask_size = (w, h)
         bitmap = QtGui.QBitmap(w, h)
         bitmap.fill(QtCore.Qt.GlobalColor.color0)
         painter = QtGui.QPainter(bitmap)
@@ -382,7 +397,7 @@ def start_keepalive():
         try:
             app = QtWidgets.QApplication.instance()
             _keepalive_timer = QtCore.QTimer(app)
-            _keepalive_timer.setInterval(2000)
+            _keepalive_timer.setInterval(5000)
             _keepalive_timer.timeout.connect(install)
             _keepalive_timer.start()
         except Exception:

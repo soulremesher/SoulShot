@@ -161,6 +161,8 @@ def sync_shot(root, shot, synchronize_comp=True):
             for name,value in (('doprimcrypto',prim),('domtlcrypto',mat)):
                 parm=crypto.parm(name)
                 if parm is not None and parm.evalAsInt()!=int(value):_set_parm(parm, int(value))
+            if crypto.sessionId() in _states:
+                _states[crypto.sessionId()]=_native_values(crypto)
         if synchronize_comp:
             from .render_pipeline import link_comp
             link_comp(root,shot)
@@ -172,11 +174,13 @@ def apply(root,shot_id,values,primitives,materials):
     """Global selection; shot_id identifies only the native parameter catalog."""
     global _syncing
     from . import batch
-    batch.assert_idle(h.tagged(root,'topnet'))
+    tops = optional(root, 'topnet')
+    if tops is not None:
+        batch.assert_idle(tops)
     supported={name for name,_,_ in available(root,shot_id)}
     if set(values)-supported:raise ValueError('An AOV parameter is unavailable in this Karma node.')
     if any(type(v) is not bool for v in values.values()):raise ValueError('AOV switches must be boolean.')
-    from .migrations import transaction
+    from .settings_houdini import transaction
     with hou.undos.group('Edit SoulShot project AOVs'),transaction(root):
         records=[]
         comp_snapshots=[]
@@ -298,16 +302,19 @@ def _adopt_changes(root,sid,dirty):
     if root.userData('soulshot.aov_warning'):
         root.destroyUserData('soulshot.aov_warning')
     if shot.overrides==before:return
-    effective=resolve_shot_settings(project,shot)
-    shot.cryptomatte=any(effective['crypto'].values())
-    h.save(root,project)
-    if any(key.startswith('crypto.') for key in dirty):
+    is_crypto = any(key.startswith('crypto.') for key in dirty)
+    if is_crypto:
         tops=optional(root,'topnet')
         if tops is not None:
             from . import batch
             batch.assert_idle(tops)
-        _sync_native_crypto(root,shot)
-    else:h.notify()
+    effective=resolve_shot_settings(project,shot)
+    shot.cryptomatte=any(effective['crypto'].values())
+    with hou.undos.group('Sync native Karma AOV edits'):
+        h.save(root,project)
+        if is_crypto:
+            _sync_native_crypto(root,shot)
+        else:h.notify()
 
 
 @h.construction
@@ -341,6 +348,7 @@ def _queue_changes(root,sid,dirty):
     QtCore.QTimer.singleShot(100,apply_pending)
 
 
+@h.role_scoped
 def watch(root):
     if not hasattr(hou,'nodeEventType'):return
     _prune_dead()

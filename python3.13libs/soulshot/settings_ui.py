@@ -219,8 +219,8 @@ class SettingsFields(QtWidgets.QWidget):
         values={key:self.get_value(widget) for key,widget in self.controls.items()
                 if not self.shot or self.toggles[key].isChecked()}
         # No menu selection is fabricated when an installed node has no denoisers.
-        effective=resolve_shot_settings(self.project,self.shot)['karma']
-        if values.get('karma.denoise',effective['denoise']) and not values.get('karma.denoiser',effective['denoiser']):
+        baseline=resolve_shot_settings(self.project)['karma']
+        if values.get('karma.denoise',baseline['denoise']) and not values.get('karma.denoiser',baseline['denoiser']):
             raise ValueError('Choose an available native denoiser before enabling denoising.')
         return values
 

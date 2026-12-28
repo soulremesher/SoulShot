@@ -1,13 +1,15 @@
 """Optional native Vulkan render test. Run only in a fresh, saved test HIP.
 Creates a test scene and writes versioned outputs under $HIP/preview_test.
 """
+import tempfile
 import hou
 from dataclasses import replace
 from soulshot import houdini as h
 from soulshot.model import Project,Shot
 from soulshot import preview,batch
 assert not h.projects(), 'Use an empty test HIP'
-root=h.create_project(Project('Preview_Test','$HIP/preview_test',width=64,height=64))
+_tmp = tempfile.mkdtemp(prefix='soulshot_preview_check_')
+root=h.create_project(Project('Preview_Test',_tmp,width=64,height=64))
 shot=h.load(root).shots[0]
 h.update_shot(root,replace(shot,start=1001,duration=2))
 shot=h.load(root).shots[0]

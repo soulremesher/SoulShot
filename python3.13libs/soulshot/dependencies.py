@@ -39,7 +39,7 @@ def availability(path):
     has_wild='*' in path or '?' in path
     if has_udim or has_fmt or has_hash or has_wild:
         pattern=glob.escape(path)
-        pattern=pattern.replace('<UDIM>','[0-9][0-9][0-9][0-9]').replace('<udim>','[0-9][0-9][0-9][0-9]')
+        pattern=re.sub(r'<udim>', '[0-9][0-9][0-9][0-9]', pattern, flags=re.IGNORECASE)
         pattern=_FORMAT_SPEC_RE.sub('*',pattern);pattern=_HASH_SPEC_RE.sub('*',pattern)
         if has_wild:
             pattern=pattern.replace('[*]','*').replace('[?]','?')
@@ -72,8 +72,8 @@ def writable(parm):
 
 # Only authored, machine-specific file inputs belong in this repair inventory.
 # The resolved path is deliberately not used: $HIP/$JOB aliases are portable.
-_ASSET_EXTENSIONS = frozenset(('usd usda usdc usdz abc bgeo bgeo.sc geo geo.sc '
-    'obj fbx gltf glb ply stl vdb nvdb vdb.gz sim pc pcd ptex tex rat tx '
+_ASSET_EXTENSIONS = frozenset(('usd usda usdc usdz abc bgeo bgeo.sc bgeo.gz geo geo.sc geo.gz '
+    'obj fbx gltf glb ply stl vdb nvdb vdb.gz sim pc pcd ptex tex rat tx mtlx ocio '
     'exr hdr pic picnc png jpg jpeg tif tiff tga bmp sgi dds psd ies '
     'vpic mp4 mov avi wav aiff aif mp3 ogg bclip bclip.sc clip').split())
 _INTERNAL = ('op:', 'opdef:', 'oplib:', 'temp:', 'http:', 'https:')
@@ -112,7 +112,7 @@ def production_input(parm,raw):
     if not asset_field or (not asset_suffix and not file_picker):return False
     # Reject file outputs even for operators without filechooser_mode metadata.
     if name in ('picture','vm_picture','outputimage','outputpicture','outputfile',
-                'outputfilepath','sopoutput','soho_diskfile','filenameout'):
+                'outputfilepath','sopoutput','soho_diskfile','filenameout','copoutput','lopoutput','cryptopicture'):
         return False
     if any(word in name for word in ('directory','folder','icon','script','command')):
         return False
@@ -142,10 +142,17 @@ def collect_iter(cancelled=lambda:False):
     scene=hou.node('/')
     if scene is None:return
     patterns={}
-    for node in scene.allSubChildren(recurse_in_locked_nodes=False):
+    # Iterative DFS yields per node immediately instead of materializing allSubChildren upfront.
+    pending = list(reversed(scene.children())) if hasattr(scene, 'children') else list(scene.allSubChildren(recurse_in_locked_nodes=False))
+    while pending:
         if cancelled():return
+        node = pending.pop()
         try:
             if node.isInsideLockedHDA():continue
+            if not getattr(node, 'isLockedHDA', lambda: False)() and hasattr(node, 'children'):
+                kids = node.children()
+                if kids:
+                    pending.extend(reversed(kids))
             # Match labels too: custom file pickers need not be named 'file'.
             node_type=node.type()
             if node_type not in patterns:
@@ -202,12 +209,13 @@ def external(rows,cancelled=lambda:False):
     for row in rows:
         if row.status in ('Output','Unresolved','Internal'):continue
         if Path(row.resolved).suffix.lower() in ('.usd','.usda','.usdc','.usdz'):owners.setdefault(row.resolved,set()).add(row.source)
-    queue=[(path,path,frozenset(sources)) for path,sources in owners.items()];seen=set();result=[];warnings=[]
+    queue=[(path,frozenset(sources)) for path,sources in owners.items()];seen=set();avail_cache={};result=[];warnings=[]
     while queue and not cancelled():
-        path,root,sources=queue.pop()
-        if (path,root) in seen:continue
-        seen.add((path,root))
-        if availability(path) not in ('Available','Resolver asset','Package asset'):continue
+        path,sources=queue.pop()
+        if path in seen:continue
+        seen.add(path)
+        if path not in avail_cache:avail_cache[path]=availability(path)
+        if avail_cache[path] not in ('Available','Resolver asset','Package asset'):continue
         try:
             layer=Sdf.Layer.FindOrOpen(path)
             if layer is None:continue
@@ -219,19 +227,23 @@ def external(rows,cancelled=lambda:False):
                     for v in value.values():assets(v)
                 elif isinstance(value,(tuple,list)) or type(value).__name__=='AssetPathArray':
                     for v in value:assets(v)
-            def visit(path):
-                attr=layer.GetAttributeAtPath(path)
+            def visit(attr_path):
+                if cancelled():return
+                attr=layer.GetAttributeAtPath(attr_path)
                 if attr is None or attr.typeName not in (Sdf.ValueTypeNames.Asset,Sdf.ValueTypeNames.AssetArray):return
                 assets(attr.default)
-                for t in layer.ListTimeSamplesForPath(path):assets(layer.QueryTimeSample(path,t))
+                for t in layer.ListTimeSamplesForPath(attr_path):
+                    if cancelled():return
+                    assets(layer.QueryTimeSample(attr_path,t))
             layer.Traverse(Sdf.Path.absoluteRootPath,visit)
             for raw in sorted(refs):
                 if cancelled():break
                 try:
                     anchored=Sdf.ComputeAssetPathRelativeToLayer(layer,raw)
                     resolved=str(Ar.GetResolver().Resolve(anchored)) or anchored
-                    result.append(Asset(Path(raw.replace('\\','/')).name,raw,resolved,availability(resolved),path+' | via '+', '.join(sorted(sources)),'USD layer',reason='Authored inside an external USD layer; read-only'))
-                    if Path(resolved).suffix.lower() in ('.usd','.usda','.usdc','.usdz'):queue.append((resolved,root,sources))
+                    if resolved not in avail_cache:avail_cache[resolved]=availability(resolved)
+                    result.append(Asset(Path(raw.replace('\\','/')).name,raw,resolved,avail_cache[resolved],path+' | via '+', '.join(sorted(sources)),'USD layer',reason='Authored inside an external USD layer; read-only'))
+                    if Path(resolved).suffix.lower() in ('.usd','.usda','.usdc','.usdz'):queue.append((resolved,sources))
                 except Exception as exc:
                     traceback.print_exc()
                     detail=path+' | asset '+repr(raw)+': '+str(exc);warnings.append(detail)
@@ -263,7 +275,11 @@ def apply(changes):
                 for root in roots:
                     if row.parm.node().userData(h.OWNER)==h._read(root).id:characters.path_edited(root,row.parm.node(),value)
         except Exception:
-            for row in reversed(done):row.parm.set(row.original,follow_parm_reference=False)
-            for root,data in saved.items():root.setUserData(h.DATA,data)
+            for row in reversed(done):
+                try:row.parm.set(row.original,follow_parm_reference=False)
+                except Exception:pass
+            for root,data in saved.items():
+                try:root.setUserData(h.DATA,data)
+                except Exception:pass
             raise
     h.notify()

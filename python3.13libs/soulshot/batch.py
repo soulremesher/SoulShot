@@ -144,7 +144,7 @@ def create_task(root, shot, kind, parent, snapshot=None):
         h.parameter(task,('usecustomoutput',)).set(1)
         h.parameter(task,('customoutput',)).set('picture')
     if kind == "comp":
-        output = h.parameter(target, ("picture", "filename", "outputfile"),
+        output = h.parameter(target, ("picture", "filename", "outputfile", "copoutput"),
                              ("Output Picture", "Output File", "File Name"))
         h.parameter(task, ("usecustomoutput",)).set(1)
         h.parameter(task, ("customoutput",)).set(output.name())
@@ -155,6 +155,13 @@ def sync_shot_queue(root, shot_id):
     """Compatibility entry point; every shot participates in one ordered queue."""
     h._read(root).shot(shot_id)
     return sync_all_shots(root)
+
+
+def effective_kinds(shot, mode, skip_comp=False):
+    kinds = enabled_kinds(shot, mode)
+    if skip_comp and mode != 'preview':
+        kinds = [k for k in kinds if k != 'comp']
+    return kinds
 
 
 def enabled_kinds(shot, mode):
@@ -315,6 +322,7 @@ def build(root, ids=None, mode="both", snapshot=None):
     if not shots:
         raise ValueError("No enabled shots selected for this operation.")
     tops = h.tagged(root, "topnet")
+    assert_idle(tops)
     queue = tops
     before = set(tops.children())
     x = max((n.position()[0] for n in before), default=-4) + 4
@@ -348,7 +356,9 @@ def build(root, ids=None, mode="both", snapshot=None):
     except Exception:
         for node in tops.children():
             if node not in before:
-                node.destroy()
+                try:node.destroy()
+                except hou.ObjectWasDeleted:pass
+        h._node_cache.clear()
         raise
 
 
@@ -364,7 +374,7 @@ def _dir_target(parm, frame):
 
 
 @h.construction
-def submit(root, ids, mode, backend=None):
+def submit(root, ids, mode, backend=None, preflight_checked=False):
     from .settings_houdini import adopt, transaction
     from .settings import resolve_farm_settings
     from .graph import optional
@@ -376,6 +386,7 @@ def submit(root, ids, mode, backend=None):
     farm_cfg = resolve_farm_settings(project)
     machine_cfg = farm.load_machine_config()
     effective_backend = 'local' if mode == 'preview' else (backend or farm_cfg['backend'])
+    skip_comp = bool(effective_backend != 'local' and farm_cfg.get('skip_comp_on_farm'))
     backend_obj = farm.get_backend(effective_backend)
     selected_ids = None if ids is None else set(ids)
     # Synchronize existing managed render nodes before validating paths/versioning.
@@ -383,19 +394,19 @@ def submit(root, ids, mode, backend=None):
         for shot in project.shots:
             if selected_ids is None or shot.id in selected_ids: h.update_output_parameters(root,shot)
     ids = [s.id for s in project.shots if (selected_ids is None or s.id in selected_ids)
-           and enabled_kinds(s,mode)]
+           and effective_kinds(s, mode, skip_comp=skip_comp)]
     if not ids:raise ValueError('No enabled shots selected for this operation.')
     tops=h.tagged(root,'topnet');assert_idle(tops)
     errors = [] if mode=='preview' else h.validate(root, ids, require_camera=False)
     for shot in project.shots:
-        if shot.id in ids and 'render' in enabled_kinds(shot,mode) and not shot.camera:
+        if shot.id in ids and 'render' in effective_kinds(shot, mode, skip_comp=skip_comp) and not shot.camera:
             errors.append(shot.name + ': no camera assigned')
     if errors:
         raise ValueError("\n".join(errors))
     source = Path(hou.hipFile.path())
     if hou.hipFile.isNewFile():
         raise ValueError("Save the HIP once before submitting a queue.")
-    if effective_backend != 'local':
+    if effective_backend != 'local' and not preflight_checked:
         preflight_issues = backend_obj.preflight(root, project, ids, mode, farm_cfg, machine_cfg)
         pf_errors = [issue.message for issue in preflight_issues if issue.level == 'error']
         if pf_errors:
@@ -406,30 +417,25 @@ def submit(root, ids, mode, backend=None):
     snap_dir_expr = (farm_cfg.get('snapshot_dir') or '').strip()
     if effective_backend != 'local' and snap_dir_expr:
         expanded_snap_dir = Path(hou.expandString(snap_dir_expr))
-        expanded_snap_dir.mkdir(parents=True, exist_ok=True)
         snapshot = expanded_snap_dir / snap_name
     else:
         snapshot = source.with_name(snap_name)
     portable_snapshot = farm.portable_path(snapshot) if effective_backend != 'local' else str(snapshot)
-    version_plan=None;launched=False;saved_skip=[];queue=None
+    version_plan=None;launched=False;saved_hip=False;saved_skip=[];queue=None
     try:
         for shot in project.shots:
             if shot.id not in ids:
                 continue
-            if enabled_kinds(shot,mode) == ["comp"]:
+            if effective_kinds(shot, mode, skip_comp=skip_comp) == ["comp"]:
                 native_node=optional(root,'render_native:'+shot.id)
                 pic_parm=native_node.parm('picture') if native_node is not None else None
                 pattern=(rp.raw(pic_parm) if pic_parm is not None else '') or project.output(shot)
-                if not render_versions.complete([pattern],shot.render_range):
-                    missing = [f for f in range(*_inclusive(shot.render_range))
-                               if not (Path(render_versions.expand(pattern, f)).is_file()
-                                       and Path(render_versions.expand(pattern, f)).stat().st_size > 0)]
-                    first_missing=missing[0] if missing else shot.render_range[0]
-                    count_missing=len(missing) if missing else 1
-                    raise ValueError(f"{shot.name}: source renders missing at frame {first_missing} "
-                                     f"({count_missing} missing).")
+                missing = render_versions.missing_frames([pattern],shot.render_range)
+                if missing:
+                    raise ValueError(f"{shot.name}: source renders missing at frame {missing[0]} "
+                                     f"({len(missing)} missing).")
         if mode!='preview':
-            render_ids=[shot.id for shot in project.shots if shot.id in ids and 'render' in enabled_kinds(shot,mode)]
+            render_ids=[shot.id for shot in project.shots if shot.id in ids and 'render' in effective_kinds(shot, mode, skip_comp=skip_comp)]
             version_plan=render_versions.plan(root,render_ids)
             with hou.undos.group('Version SoulShot renders'):
                 version_plan.apply()
@@ -439,7 +445,7 @@ def submit(root, ids, mode, backend=None):
             # while resuming an incomplete version; a complete version advances.
             from .settings_houdini import set_managed
             for shot in project.shots:
-                if shot.id in ids and 'render' in enabled_kinds(shot,mode):
+                if shot.id in ids and 'render' in effective_kinds(shot, mode, skip_comp=skip_comp):
                     rop=h.tagged(root,'render:'+shot.id)
                     skip_parm=h.parameter(rop,('skiprenderedframes',),('Skip Existing Frames',))
                     saved_skip.append((skip_parm,skip_parm.eval()))
@@ -451,7 +457,7 @@ def submit(root, ids, mode, backend=None):
             for shot in project.shots:
                 if shot.id not in ids:continue
                 start_frame=shot.render_range[0]
-                for kind in enabled_kinds(shot,mode):
+                for kind in effective_kinds(shot, mode, skip_comp=skip_comp):
                     if kind=='render':
                         native=h.tagged(root,'render_native:'+shot.id)
                         folder=_dir_target(native.parm('picture'),start_frame)
@@ -462,10 +468,12 @@ def submit(root, ids, mode, backend=None):
                             if cfolder is not None:cfolder.mkdir(parents=True,exist_ok=True)
                     elif kind=='comp':
                         comp=h.tagged(root,'comp_output:'+shot.id)
-                        parm=h.parameter(comp,('picture','filename','outputfile'),('Output Picture','Output File','File Name'))
+                        parm=h.parameter(comp,('picture','filename','outputfile','copoutput'),('Output Picture','Output File','File Name'))
                         cfolder=_dir_target(parm,start_frame)
                         if cfolder is not None:cfolder.mkdir(parents=True,exist_ok=True)
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
         hou.hipFile.save()
+        saved_hip = True
         shutil.copy2(source, snapshot)
         if effective_backend == 'local':
             launched=True
@@ -484,6 +492,9 @@ def submit(root, ids, mode, backend=None):
                 except TypeError:parm.set(old_val)
                 except Exception:pass
             if version_plan is not None:version_plan.rollback()
+            if saved_hip:
+                try: hou.hipFile.save()
+                except Exception: pass
             if mode=='preview' and queue is not None:
                 manifest=queue.userData('soulshot.preview_manifest')
                 if manifest:

@@ -32,7 +32,15 @@ def installed():
     global _installed_cache
     import hou
     from pathlib import Path
-    path=Path(hou.findFile('FBres'))
+    try:
+        found = hou.findFile('FBres')
+    except Exception:
+        return []
+    if not found:
+        return []
+    path=Path(found)
+    if not path.is_file():
+        return []
     stat=path.stat();signature=(str(path),stat.st_mtime_ns,stat.st_size)
     if _installed_cache is None or _installed_cache[0]!=signature:
         _installed_cache=(signature,tuple(parse(path.read_text(encoding='utf-8-sig',errors='replace'))))

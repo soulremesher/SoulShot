@@ -16,7 +16,7 @@ _generation=0
 def optional(root, role):
     try:
         return h.tagged(root, role)
-    except ValueError:
+    except h.MissingNodeError:
         return None
 
 
@@ -43,29 +43,42 @@ def resolve(root, value):
     return hou.node(value['path'])
 
 
+def _write_userdata_silent(root, key, value):
+    """Write internal graph-tracking metadata without polluting the artist's undo stack."""
+    if root.userData(key) == value:
+        return
+    disabler = getattr(getattr(hou, 'undos', None), 'disabler', None)
+    if disabler is not None:
+        with disabler():
+            root.setUserData(key, value)
+    else:
+        root.setUserData(key, value)
+
+
+@h.role_scoped
 def remember(root):
     """Retain absent-anchor records until repaired; inspect wires only."""
     records = json.loads(root.userData(SNAPSHOT) or '{}')
+    frozen=set(json.loads(root.userData('soulshot.deleted_boundaries') or '[]'))
+    anchor_nodes={}
+    for role, name, _ in anchors(h._read(root)):
+        if role in frozen: continue
+        node = optional(root, role)
+        if node is None or node.userData('soulshot.repair_pending'):
+            continue
+        anchor_nodes[node]=role
     children = h.network(root).children()
     consumers = {}
     for child in children:
         for index,source in enumerate(child.inputs()):
-            if source is not None:
+            if source in anchor_nodes:
                 consumers.setdefault(source,[]).append([ref(child),index])
-    frozen=set(json.loads(root.userData('soulshot.deleted_boundaries') or '[]'))
-    for role, name, _ in anchors(h._read(root)):
-        if role in frozen: continue
-        node = optional(root, role)
-        if node is None:
-            continue
-        # A restored but disconnected boundary needs its original record.
-        if node.userData('soulshot.repair_pending'):
-            continue
+    for node, role in anchor_nodes.items():
         records[role] = {'position':list(node.position()),
                          'inputs':[ref(n) if n else None for n in node.inputs()],
                          'consumers':consumers.get(node,[])}
     encoded=json.dumps(records)
-    if root.userData(SNAPSHOT)!=encoded:root.setUserData(SNAPSHOT,encoded)
+    _write_userdata_silent(root, SNAPSHOT, encoded)
 
 
 def clear():
@@ -134,12 +147,15 @@ def watch(root,force=False):
                 is_anchor=role in {r for r,_,_ in anchors(h._read(root))}
                 if is_anchor:
                     frozen=set(json.loads(root.userData('soulshot.deleted_boundaries') or '[]'))
-                    frozen.add(role);root.setUserData('soulshot.deleted_boundaries',json.dumps(sorted(frozen)))
+                    frozen.add(role)
+                    _write_userdata_silent(root,'soulshot.deleted_boundaries',json.dumps(sorted(frozen)))
                     _pending.pop((root.sessionId(),_generation),None)
                 else:
                     key=(root.sessionId(),_generation)
                     if key in _pending:
                         _pending.pop(key);remember(root)
+                return
+            if event==hou.nodeEventType.NameChanged and node is not None and not node.userData(h.OWNER):
                 return
             _schedule(root,event==hou.nodeEventType.ChildCreated)
         except (hou.ObjectWasDeleted,ValueError,AttributeError):pass
@@ -153,7 +169,7 @@ def watch(root,force=False):
 
 def infer_boundary(root,role):
     """Recover a default boundary only where its adjacent managed nodes are unique."""
-    project=h.load(root);sid=role.rsplit(':',1)[-1]
+    sid=role.rsplit(':',1)[-1]
     sections=[s[0] for s in h.SECTIONS]
     output=role.startswith('terminal:') or role.startswith('settings:')
     section='render' if role.startswith(('settings:','render_input:')) else role.split(':')[-2]
@@ -189,7 +205,7 @@ def infer_boundary(root,role):
     prefix={'layout':'starter:layout:PRUNE:','shading':'starter:shading:MATERIALS:',
             'camera_anim':'camera_anim:','lighting':'starter:lighting:SPOT_LIGHT:',
             'render':'render_native:'}[section]
-    dest=optional(root,prefix+sid)
+    dest=(optional(root,'autofocus_target:'+sid) or optional(root,prefix+sid)) if section=='camera_anim' else optional(root,prefix+sid)
     if dest is None and section=='lighting':
         # Older shots keep their original environment-light starter chain.
         dest=optional(root,'starter:lighting:PHYSICAL_SKY:'+sid)
@@ -198,12 +214,15 @@ def infer_boundary(root,role):
     return {'inputs':[ref(source)],'consumers':[[ref(dest),0]]}
 
 
+@h.role_scoped
 def repair(root):
     """Only restore infrastructure; missing creative nodes are left alone."""
     global _busy
     _busy=True
     warnings=[]
     records=json.loads(root.userData(SNAPSHOT) or '{}')
+    frozen=set(json.loads(root.userData('soulshot.deleted_boundaries') or '[]'))
+    frozen_dirty=False
     created=[]
     by_role={}
     for n in h.managed_nodes(root):
@@ -240,19 +259,20 @@ def repair(root):
                 warnings.append(node.name()+': reconnect this boundary; no saved wiring is available.')
                 continue
             unresolved=not any(record.get('inputs',[])) or not record.get('consumers')
+            upstreams=[]
             for index,value in enumerate(record['inputs']):
                 source=resolve(root,value)
                 if value and source is None:
                     unresolved=True
                 elif source is not None:
                     node.setInput(index,source)
+                    upstreams.append(source)
             for value,index in record['consumers']:
                 consumer=resolve(root,value)
                 if consumer is None:
                     unresolved=True
                     continue
                 current=consumer.inputs()[index] if index<len(consumer.inputs()) else None
-                upstreams=[resolve(root,v) for v in record['inputs'] if v]
                 if current is None or current == node or current in upstreams:
                     consumer.setInput(index,node)
                 else:
@@ -261,9 +281,11 @@ def repair(root):
                 warnings.append(node.name()+': some recorded connections changed; check its wiring.')
             else:
                 node.destroyUserData('soulshot.repair_pending')
-                frozen=set(json.loads(root.userData('soulshot.deleted_boundaries') or '[]'))
-                frozen.discard(role)
-                root.setUserData('soulshot.deleted_boundaries',json.dumps(sorted(frozen)))
+                if role in frozen:
+                    frozen.discard(role)
+                    frozen_dirty=True
+        if frozen_dirty:
+            _write_userdata_silent(root,'soulshot.deleted_boundaries',json.dumps(sorted(frozen)))
     finally:
         _busy=False
     root.setUserData('soulshot.warnings','\n'.join(warnings))
@@ -301,7 +323,7 @@ def members(root, entry, end, shot_id, snapshot=None):
         owner,role=metadata[node] if node in metadata else (node.userData(h.OWNER),node.userData(h.ROLE) or '')
         if owner and (owner!=project_id or not role.endswith(':'+shot_id)):continue
         if role.startswith(('switch:','batch_','comp','render:')):continue
-        if node not in (entry,end) and role.startswith(('layout:','input:camera_anim:','lighting:','shading:','render_input:','terminal:','settings:')):continue
+        if node not in (entry,end) and role.startswith(('layout:','input:camera_anim:','lighting:','shading:','render_input:','terminal:','settings:','base_input:','base_terminal:')):continue
         local.add(node);pending.extend(sources(node))
         if node!=end:pending.extend(consumers.get(node,[]))
     return local
@@ -386,6 +408,7 @@ def section_positions(entry,end,nodes,snapshot=None):
     return positions
 
 
+@h.role_scoped
 def organize(root):
     global _busy
     if not h.is_flat(root): return
@@ -407,8 +430,11 @@ def organize(root):
         h.save(root, project)
     if not project.shots:
         base.organize(root,root.position()[0])
-        from . import obj_workspace
+        from . import characters, obj_workspace
+        characters.organize(root)
         obj_workspace.sync(root,do_organize=False)
+        remember(root)
+        watch(root)
         return
     snapshot=connectivity(root)
     groups={}

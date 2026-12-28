@@ -13,10 +13,15 @@ def open_navigation():
     from .radial import NavigationPie
     from .ui import focus_node
     try:
+        from .hud import install as install_hud
+        install_hud()
+    except Exception:
+        pass
+    try:
         root = h.scene_root()
         if root is None:
             return
-        project = h.load(root)
+        project = h._read(root)
         shot = project.find_shot(project.active) if project.active else None
         if shot is None and project.shots:
             shot = project.shots[0]
@@ -33,11 +38,13 @@ def open_navigation():
             with hou.undos.group('Organize SoulShot'):
                 h.refresh_project_structure(root)
                 from . import obj_workspace
-                obj_workspace.organize(root)
+                obj_workspace.organize(root, reconcile_cameras=False)
         elif 0 <= selected < len(roles):
             role = roles[selected]
             if shot:
                 focus_node(h.tagged(root, role + shot.id if role.endswith(':') else role), preview=True)
+            elif hasattr(hou, 'ui') and hasattr(hou.ui, 'setStatusMessage'):
+                hou.ui.setStatusMessage('SoulShot: add a shot before navigating to a section.')
     except Exception as exc:
         if hasattr(hou, 'ui') and hasattr(hou.ui, 'displayMessage'):
             hou.ui.displayMessage('SoulShot: ' + str(exc))
@@ -86,7 +93,10 @@ def open_shot_wheel():
         action = slices[choice][0]
         if action == 'Look Through Camera':
             if shot:
-                h.focus_shot_camera(root, shot)
+                if project.active != shot.id:
+                    h.activate(root, shot.id)
+                else:
+                    h.focus_shot_camera(root, shot)
         elif action == 'Next Shot':
             h.step_shot(root, 1)
         elif action == 'Add Shot':
@@ -140,74 +150,49 @@ def open_context_wheel():
         if choice < 0 or choice >= len(slices):
             return
         action = slices[choice][0]
-        net_type = getattr(getattr(hou, 'paneTabType', None), 'NetworkEditor', None)
-        editors = [p for p in getattr(hou.ui, 'paneTabs', lambda: [])() if net_type is not None and getattr(p, 'type', lambda: None)() == net_type] if hasattr(hou, 'ui') else []
-        editor = next((p for p in editors if getattr(p, 'isCurrentTab', lambda: False)()), (editors[0] if editors else None))
+        from . import viewers
+        target_parent = None
         if action == 'OBJ':
-            obj_node = getattr(hou, 'node', lambda p: None)('/obj')
-            if editor is not None and obj_node is not None:
-                try:
-                    editor.setIsCurrentTab()
-                    editor.setPwd(obj_node)
-                except Exception:
-                    pass
-            view_type = getattr(getattr(hou, 'paneTabType', None), 'SceneViewer', None)
-            viewers = [p for p in getattr(hou.ui, 'paneTabs', lambda: [])() if view_type is not None and getattr(p, 'type', lambda: None)() == view_type and getattr(p, 'isCurrentTab', lambda: False)()]
-            for v in viewers:
-                if hasattr(v, 'setPwd') and obj_node is not None:
-                    try:
-                        v.setPwd(obj_node)
-                    except Exception:
-                        pass
+            target_parent = getattr(hou, 'node', lambda p: None)('/obj')
         elif action == 'Stage':
             try:
-                stage_node = root.parent() if (root is not None and hasattr(root, 'parent') and root.parent() is not None and root.parent().path() != '/') else (getattr(hou, 'node', lambda p: None)('/stage') or root)
+                target_parent = root.parent() if (root is not None and hasattr(root, 'parent') and root.parent() is not None and root.parent().path() != '/') else (getattr(hou, 'node', lambda p: None)('/stage') or root)
             except Exception:
-                stage_node = getattr(hou, 'node', lambda p: None)('/stage')
-            if editor is not None and stage_node is not None:
+                target_parent = getattr(hou, 'node', lambda p: None)('/stage')
+        editor = viewers._pick_network_editor(target_parent)
+        hovered_tab = getattr(hou.ui, 'paneTabUnderCursor', lambda: None)() if hasattr(hou, 'ui') else None
+        view_type = getattr(getattr(hou, 'paneTabType', None), 'SceneViewer', None)
+        if action in ('OBJ', 'Stage'):
+            if editor is not None and target_parent is not None:
                 try:
                     editor.setIsCurrentTab()
-                    editor.setPwd(stage_node)
+                    editor.setPwd(target_parent)
+                    viewers.remember_context(editor)
                 except Exception:
                     pass
-            view_type = getattr(getattr(hou, 'paneTabType', None), 'SceneViewer', None)
-            viewers = [p for p in getattr(hou.ui, 'paneTabs', lambda: [])() if view_type is not None and getattr(p, 'type', lambda: None)() == view_type and getattr(p, 'isCurrentTab', lambda: False)()]
-            for v in viewers:
-                if hasattr(v, 'setPwd') and stage_node is not None:
+            if view_type is not None and target_parent is not None and hasattr(hou, 'ui'):
+                viewers_list = [p for p in getattr(hou.ui, 'paneTabs', lambda: [])()
+                                if getattr(p, 'type', lambda: None)() == view_type and getattr(p, 'isCurrentTab', lambda: False)()]
+                target_viewer = hovered_tab if hovered_tab in viewers_list else (viewers_list[0] if len(viewers_list) == 1 else None)
+                if target_viewer is not None and hasattr(target_viewer, 'setPwd'):
                     try:
-                        v.setPwd(stage_node)
+                        target_viewer.setPwd(target_parent)
                     except Exception:
                         pass
         elif action == 'Batch':
             from . import graph
-            topnet = graph.optional(root, 'topnet')
-            if topnet is None:
-                try:
-                    topnet = h.tagged(root, 'topnet')
-                except Exception:
-                    pass
-            all_shots = None
-            try:
-                all_shots = h.tagged(root, 'all_shots')
-            except Exception:
-                pass
-            if all_shots is None:
-                all_shots = graph.optional(root, 'all_shots')
-            if topnet is None and all_shots is not None and hasattr(all_shots, 'parent'):
-                topnet = all_shots.parent()
-
-            target_container = topnet if topnet is not None else (all_shots.parent() if (all_shots and hasattr(all_shots, 'parent')) else all_shots)
-            if editor is not None and target_container is not None:
+            all_shots = graph.optional(root, 'all_shots')
+            topnet = graph.optional(root, 'topnet') or (all_shots.parent() if (all_shots is not None and hasattr(all_shots, 'parent')) else None)
+            if editor is not None and topnet is not None:
                 try:
                     editor.setIsCurrentTab()
-                    editor.setPwd(target_container)
+                    editor.setPwd(topnet)
+                    viewers.remember_context(editor)
                 except Exception:
                     pass
-                frame_target = all_shots or target_container
-                if hasattr(frame_target, 'position'):
+                if all_shots is not None and hasattr(all_shots, 'position'):
                     try:
-                        from .viewers import _center_editor
-                        _center_editor(editor, frame_target.position(), radius=(10, 8))
+                        viewers._center_editor(editor, all_shots.position(), radius=(10, 8))
                     except Exception:
                         pass
     except Exception as exc:
@@ -216,6 +201,12 @@ def open_context_wheel():
 
 
 class NetworkShortcut(QtCore.QObject):
+    _MOUSE_PRESS = QtCore.QEvent.Type.MouseButtonPress
+    _SHORTCUT_OVERRIDE = QtCore.QEvent.Type.ShortcutOverride
+    _KEY_PRESS = QtCore.QEvent.Type.KeyPress
+    _ALT_MOD = QtCore.Qt.KeyboardModifier.AltModifier
+    _KEYS = (QtCore.Qt.Key.Key_Q, QtCore.Qt.Key.Key_W, QtCore.Qt.Key.Key_E)
+
     def __init__(self, parent):
         super().__init__(parent)
         self.pending_nav = False
@@ -224,9 +215,8 @@ class NetworkShortcut(QtCore.QObject):
         self._last_press_t = 0.0
 
     def eventFilter(self, receiver, event):
-        if event.type() == QtCore.QEvent.Type.MouseButtonPress:
-            if not (isinstance(receiver, QtWidgets.QWidget) and receiver.isWindow()):
-                return False
+        etype = event.type()
+        if etype == self._MOUSE_PRESS:
             import time
             now = time.monotonic()
             if now - self._last_press_t < 0.025:
@@ -234,21 +224,22 @@ class NetworkShortcut(QtCore.QObject):
             self._last_press_t = now
             try:
                 from . import houdini as h
-                if h.scene_root() is not None:
+                if h.has_project_cached():
                     from .viewers import remember_context
                     remember_context(hou.ui.paneTabUnderCursor())
             except Exception:
                 pass  # Never interfere with clicks or require initialization.
             return False
-        if event.type() not in (QtCore.QEvent.Type.ShortcutOverride, QtCore.QEvent.Type.KeyPress):
+        if etype != self._SHORTCUT_OVERRIDE and etype != self._KEY_PRESS:
             return False
-        if event.modifiers() != QtCore.Qt.KeyboardModifier.AltModifier:
+        if event.modifiers() != self._ALT_MOD:
             return False
-        is_q = (event.key() == QtCore.Qt.Key.Key_Q)
-        is_w = (event.key() == QtCore.Qt.Key.Key_W)
-        is_e = (event.key() == QtCore.Qt.Key.Key_E)
-        if not (is_q or is_w or is_e):
+        key = event.key()
+        if key not in self._KEYS:
             return False
+        is_q = (key == QtCore.Qt.Key.Key_Q)
+        is_w = (key == QtCore.Qt.Key.Key_W)
+        is_e = (key == QtCore.Qt.Key.Key_E)
         app = QtWidgets.QApplication.instance()
         if app.activeModalWidget() or app.activePopupWidget():
             return False
@@ -272,7 +263,7 @@ class NetworkShortcut(QtCore.QObject):
         except Exception:
             return False
         event.accept()
-        if event.type() == QtCore.QEvent.Type.KeyPress and not event.isAutoRepeat():
+        if etype == self._KEY_PRESS and not event.isAutoRepeat():
             if is_q and not self.pending_nav:
                 self.pending_nav = True
                 QtCore.QTimer.singleShot(0, self.open_nav)
@@ -303,10 +294,44 @@ class NetworkShortcut(QtCore.QObject):
             self.pending_context = False
 
 
+_APP_PROP = '_soulshot_shortcut_filter'
+
+
+def uninstall():
+    global _filter
+    from shiboken6 import isValid
+    app = QtWidgets.QApplication.instance()
+    if app is not None:
+        existing = app.property(_APP_PROP)
+        if existing is not None and isValid(existing):
+            try:
+                app.removeEventFilter(existing)
+                existing.deleteLater()
+            except Exception:
+                pass
+        app.setProperty(_APP_PROP, None)
+    if _filter is not None and isValid(_filter):
+        try:
+            _filter.deleteLater()
+        except Exception:
+            pass
+    _filter = None
+
+
 def install():
     global _filter
     from shiboken6 import isValid
     app = QtWidgets.QApplication.instance()
-    if app is not None and (_filter is None or not isValid(_filter)):
+    if app is None:
+        return
+    existing = app.property(_APP_PROP)
+    if existing is not None and isValid(existing):
+        if _filter is not existing:
+            app.removeEventFilter(existing)
+            existing.deleteLater()
+        else:
+            return
+    if _filter is None or not isValid(_filter):
         _filter = NetworkShortcut(app)
         app.installEventFilter(_filter)
+        app.setProperty(_APP_PROP, _filter)

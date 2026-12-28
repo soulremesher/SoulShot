@@ -67,24 +67,26 @@ def apply(root,shot):
     if (isinstance(existing_role,str) and existing_role.startswith('obj_mirror:')
             and existing_owner==owner and existing_role!='obj_mirror:'+shot.id):
         raise ValueError('Choose an OBJ camera not already assigned to another shot.')
-    _clear_mirrors(owner,shot.id,keep=source)
     old_name=source.name()
     old_data=root.userData(h.DATA)
     old_role=existing_role if isinstance(existing_role,str) else None
     old_owner=existing_owner if isinstance(existing_owner,str) else None
     expected_name=h.slug(shot.name).replace('-','_')
-    if source.name()!=expected_name:
-        source.setName(expected_name,unique_name=True)
-        shot.obj_camera=source.path()
-        proj=h.load(root)
-        proj.shot(shot.id).obj_camera=source.path()
-        h.save(root,proj)
-    h.tag(source,h.load(root),'obj_mirror:'+shot.id)
+    parent=source.parent() if hasattr(source,'parent') else None
+    is_top_level=parent is None or (hasattr(parent,'path') and parent.path()=='/obj')
     created=importer is None
-    if created:
-        importer=h.tag(h.node_of(native.parent(),('sceneimport::2.0',),h.slug(shot.name)+'_OBJ_CAMERA'),
-                       h.load(root),'obj_camera:'+shot.id)
     try:
+        _clear_mirrors(owner,shot.id,keep=source)
+        if is_top_level and source.name()!=expected_name:
+            source.setName(expected_name,unique_name=True)
+            shot.obj_camera=source.path()
+            proj=h.load(root)
+            proj.shot(shot.id).obj_camera=source.path()
+            h.save(root,proj)
+        h.tag(source,h._read(root),'obj_mirror:'+shot.id)
+        if created:
+            importer=h.tag(h.node_of(native.parent(),('sceneimport::2.0',),h.slug(shot.name)+'_OBJ_CAMERA'),
+                           h._read(root),'obj_camera:'+shot.id)
         destination='/cameras/'+h.slug(shot.name).replace('-','_')+'_OBJ'
         if destination.split('/')[-1][0].isdigit():
             destination='/cameras/_'+destination.split('/')[-1]
@@ -104,11 +106,14 @@ def apply(root,shot):
         set_bypass(importer,False)
         shot.camera=destination+'/'+source.name()
     except Exception:
-        if created:
-            for node in native.parent().children():
-                for index,upstream in enumerate(node.inputs()):
-                    if upstream==importer: node.setInput(index,native)
-            importer.destroy()
+        if created and importer is not None:
+            try:
+                for node in native.parent().children():
+                    for index,upstream in enumerate(node.inputs()):
+                        if upstream==importer: node.setInput(index,native)
+                importer.destroy()
+            except getattr(hou,'ObjectWasDeleted',RuntimeError):
+                pass
             h._node_cache.clear()
         root.setUserData(h.DATA,old_data)
         if source.name()!=old_name and hasattr(source,'setName'):

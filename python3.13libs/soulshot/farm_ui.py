@@ -20,15 +20,29 @@ class FarmStatusPoller(QtCore.QObject):
     def poll(self, receipt, machine_cfg):
         if self._busy or self._stopped or receipt is None:
             return
+        try:
+            backend = farm.get_backend(receipt.backend)
+        except Exception as exc:
+            if not self._stopped and isValid(self):
+                self.polled.emit(f'Farm status error: {exc}', False)
+            return
+        if not getattr(backend, 'thread_safe_status', True):
+            text, running = '', False
+            try:
+                text, running = backend.status(receipt, machine_cfg)
+            except Exception as exc:
+                text, running = f'Farm status error: {exc}', False
+            if not self._stopped and isValid(self):
+                self.polled.emit(text, running)
+            return
         self._busy = True
 
         def worker():
             text, running = '', False
             try:
-                backend = farm.get_backend(receipt.backend)
                 text, running = backend.status(receipt, machine_cfg)
             except Exception as exc:
-                text, running = f'Farm status error: {exc}', False
+                text, running = f'Farm status error: {exc}', True
             finally:
                 self._busy = False
             if not self._stopped and isValid(self):
@@ -42,6 +56,7 @@ class FarmStatusPoller(QtCore.QObject):
 
 class FarmSettingsDialog(QtWidgets.QDialog):
     """Configure per-scene farm options (Project.farm) and workstation paths."""
+    _test_done = QtCore.Signal(str, str)
 
     def __init__(self, parent, root):
         super().__init__(parent)
@@ -50,6 +65,7 @@ class FarmSettingsDialog(QtWidgets.QDialog):
         self.project = h.load(root)
         self.farm_cfg = resolve_farm_settings(self.project)
         self.machine_cfg = farm.load_machine_config()
+        self._test_done.connect(self._on_test_done, QtCore.Qt.ConnectionType.QueuedConnection)
 
         ui_style.install(self)
         self.setWindowTitle('Farm Settings')
@@ -63,6 +79,7 @@ class FarmSettingsDialog(QtWidgets.QDialog):
 
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
         content = QtWidgets.QWidget()
         fields = QtWidgets.QVBoxLayout(content)
@@ -73,18 +90,21 @@ class FarmSettingsDialog(QtWidgets.QDialog):
 
         scene_form = disclosure_form(fields, 'Scene Farm Settings (Saved in HIP)')
         self.chunk_size = spin(self.farm_cfg['chunk_size'], 1, 10000)
-        self.chunk_size.setToolTip('Frames per render task sent to a worker PC.')
+        self.chunk_size.setToolTip('Frames per render task sent to a worker PC. (All farm backends)')
         self.comp_chunk_size = spin(self.farm_cfg['comp_chunk_size'], 1, 10000)
-        self.comp_chunk_size.setToolTip('Frames per Copernicus comp task.')
+        self.comp_chunk_size.setToolTip('Frames per Copernicus comp task. (All farm backends)')
         self.client_group = QtWidgets.QLineEdit(self.farm_cfg['client_group'])
         self.client_group.setPlaceholderText('Blank = all clients (or Deadline Group)')
+        self.client_group.setToolTip('HQueue client group or Deadline Group. Ignored by PDG Farm.')
         self.comp_client_group = QtWidgets.QLineEdit(self.farm_cfg['comp_client_group'])
         self.comp_client_group.setPlaceholderText('Optional: e.g. home (prevents GDrive sync races)')
+        self.comp_client_group.setToolTip('Optional group override for Comp jobs. (HQueue / Deadline)')
         self.priority = spin(self.farm_cfg['priority'], 0, 100)
+        self.priority.setToolTip('Job priority 0-100. (HQueue / Deadline)')
         self.concurrent_tasks = spin(self.farm_cfg['concurrent_tasks'], 1, 16)
-        self.concurrent_tasks.setToolTip('Keep at 1 for Karma XPU to prevent GPU VRAM exhaustion.')
+        self.concurrent_tasks.setToolTip('Keep at 1 for Karma XPU to prevent GPU VRAM exhaustion. (Deadline)')
         self.sync_wait_seconds = spin(self.farm_cfg['sync_wait_seconds'], 0, 600)
-        self.sync_wait_seconds.setToolTip('Seconds workers wait for GDrive/cloud-synced HIP and EXR files.')
+        self.sync_wait_seconds.setToolTip('Seconds workers wait for GDrive/cloud-synced HIP and EXR files. (HQueue)')
         self.skip_comp_on_farm = QtWidgets.QCheckBox('Render only on farm (skip Comp jobs)')
         self.skip_comp_on_farm.setChecked(self.farm_cfg['skip_comp_on_farm'])
 
@@ -143,8 +163,8 @@ class FarmSettingsDialog(QtWidgets.QDialog):
         ws_form.addRow('Deadline CLI path', dl_row)
 
         test_row = QtWidgets.QHBoxLayout()
-        button('Test HQueue Connection', self.test_hqueue, test_row)
-        button('Test Deadline CLI', self.test_deadline, test_row)
+        self.test_hq_btn = button('Test HQueue Connection', self.test_hqueue, test_row)
+        self.test_dl_btn = button('Test Deadline CLI', self.test_deadline, test_row)
         test_row.addStretch(1)
         fields.addLayout(test_row)
 
@@ -182,23 +202,48 @@ class FarmSettingsDialog(QtWidgets.QDialog):
             if picker.exec() and picker.selectedFiles():
                 self.deadline_command.setText(picker.selectedFiles()[0].replace('\\', '/'))
 
+    def _on_test_done(self, kind, details):
+        if not isValid(self):
+            return
+        btn = self.test_hq_btn if kind == 'hq' else self.test_dl_btn
+        btn.setEnabled(True)
+        self.status_label.setText(details)
+
     def test_hqueue(self):
         from . import farm_hqueue
-        res = farm_hqueue.test_connection(self.hqueue_server.text(), timeout=3.0)
-        details = res['message']
-        if res['ok'] and res['groups']:
-            details += f'\nGroups: {", ".join(res["groups"])}'
-        if res['ok'] and res['clients']:
-            details += f'\nClients: {", ".join(res["clients"][:8])}'
-        self.status_label.setText(details)
+        url = self.hqueue_server.text()
+        self.test_hq_btn.setEnabled(False)
+        self.status_label.setText('Testing HQueue connection...')
+        def worker():
+            try:
+                res = farm_hqueue.test_connection(url, timeout=3.0)
+                details = res['message']
+                if res['ok'] and res['groups']:
+                    details += f'\nGroups: {", ".join(res["groups"])}'
+                if res['ok'] and res['clients']:
+                    details += f'\nClients: {", ".join(res["clients"][:8])}'
+            except Exception as exc:
+                details = f'HQueue test failed: {exc}'
+            if isValid(self):
+                self._test_done.emit('hq', details)
+        threading.Thread(target=worker, daemon=True).start()
 
     def test_deadline(self):
         from . import farm_deadline
-        res = farm_deadline.test_connection(self.deadline_command.text(), timeout=4.0)
-        details = res['message']
-        if res['ok'] and res['groups']:
-            details += f'\nGroups: {", ".join(res["groups"])}'
-        self.status_label.setText(details)
+        cmd = self.deadline_command.text()
+        self.test_dl_btn.setEnabled(False)
+        self.status_label.setText('Testing Deadline CLI...')
+        def worker():
+            try:
+                res = farm_deadline.test_connection(cmd, timeout=4.0)
+                details = res['message']
+                if res['ok'] and res['groups']:
+                    details += f'\nGroups: {", ".join(res["groups"])}'
+            except Exception as exc:
+                details = f'Deadline test failed: {exc}'
+            if isValid(self):
+                self._test_done.emit('dl', details)
+        threading.Thread(target=worker, daemon=True).start()
 
     def scene_farm_values(self):
         return {

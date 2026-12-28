@@ -12,18 +12,13 @@ SUPPORTED=('layout','shading','lighting')
 
 
 def validate(project):
+    from .model import validate_inheritance_cycles
     by_id={s.id:s for s in project.shots}
-    visiting=set();done=set()
-    def visit(sid):
-        if sid in visiting: raise ValueError('Shot inheritance cannot contain a cycle.')
-        if sid in done: return
-        visiting.add(sid)
-        for section,source in by_id[sid].inherit.items():
-            if section not in SUPPORTED: raise ValueError('Unsupported inherited section: '+section)
-            if source not in by_id: raise ValueError('The inherited source shot no longer exists.')
-            visit(source)
-        visiting.remove(sid);done.add(sid)
-    for sid in by_id: visit(sid)
+    for sid in by_id:
+        for section in by_id[sid].inherit:
+            if section not in SUPPORTED:
+                raise ValueError('Unsupported inherited section: '+section)
+    validate_inheritance_cycles(by_id)
 
 
 def merge(node):
@@ -32,6 +27,8 @@ def merge(node):
 
 
 def ensure(root,shot,section):
+    if not h.is_flat(root):
+        raise ValueError('Section inheritance requires a flat SoulShot graph.')
     role=lambda key:'inherit:'+section+':'+key+':'+shot.id
     export=optional(root,role('export'))
     if export:
@@ -111,6 +108,19 @@ def sync(root):
         raise
 
 
+def _set_if_changed(parm, value):
+    try:
+        current = parm.unexpandedString() if isinstance(value, str) else parm.eval()
+    except Exception:
+        current = None
+    if current != value:
+        try:
+            parm.set(value, follow_parm_reference=False)
+        except TypeError:
+            parm.set(value)
+
+
+@h.role_scoped
 def _sync(root):
     project=h.load(root);validate(project)
     visiting=set()
@@ -132,17 +142,17 @@ def _sync(root):
             if fetch is None:
                 fetch=h.make(root,root,('fetch',),slug(shot.name)+'_'+section.upper()+'_SOURCE',role('fetch'))
                 fetch.setPosition(base.position()+hou.Vector2((-3,2)))
-            h.parameter(fetch,('loppath',)).set(source_export.path())
-            h.parameter(fetch,('layerbreak',)).set(0)
+            _set_if_changed(h.parameter(fetch,('loppath',)),source_export.path())
+            _set_if_changed(h.parameter(fetch,('layerbreak',)),0)
             context=optional(root,role('context'))
             if context is None:
                 context=h.make(root,root,('editcontextoptions',),slug(shot.name)+'_'+section.upper()+'_SOURCE_CONTEXT',role('context'),fetch)
                 context.setPosition(fetch.position()+hou.Vector2((0,-2)))
-            h.parameter(context,('createoptionsblock',)).set(0)
-            h.parameter(context,('optioncount',)).set(1)
-            h.parameter(context,('optionname1',)).set(project.option)
-            h.parameter(context,('optiontype1',)).set('string')
-            h.parameter(context,('optionstrvalue1',)).set(source.id)
+            _set_if_changed(h.parameter(context,('createoptionsblock',)),0)
+            _set_if_changed(h.parameter(context,('optioncount',)),1)
+            _set_if_changed(h.parameter(context,('optionname1',)),project.option)
+            _set_if_changed(h.parameter(context,('optiontype1',)),'string')
+            _set_if_changed(h.parameter(context,('optionstrvalue1',)),source.id)
             base.setInput(1,context)
             export.setInput(0,context);export.setInput(1,local)
         else:

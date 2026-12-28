@@ -8,11 +8,14 @@ def ensure(root,shot):
     if not h.is_flat(root):return None
     end=h.tagged(root,'terminal:camera_anim:'+shot.id)
     previous=end.inputs()[0] if end.inputs() else None
-    if any(n.userData(h.OWNER)==h._read(root).id and n.userData(h.ROLE)=='animation_cache:'+shot.id
-           for n in h.managed_nodes(root)) and optional(root,'animation_cache:'+shot.id) is None:
-        return None
     cache=optional(root,'animation_cache:'+shot.id)
-    if cache is None and previous is not None and previous.type().name().split('::')[0]=='cache':return previous
+    if cache is None:
+        owner=h._read(root).id
+        if any(n.userData(h.OWNER)==owner and n.userData(h.ROLE)=='animation_cache:'+shot.id
+               for n in h.managed_nodes(root)):
+            return None
+        if previous is not None and previous.type().name().split('::')[0]=='cache':
+            return previous
     created=cache is None;wires=[]
     try:
         if created:

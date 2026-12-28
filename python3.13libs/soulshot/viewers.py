@@ -1,7 +1,29 @@
 """Lightweight context-aware shot preview/navigation; no scene cooking."""
+from collections import deque
 import hou
 
 _last_pane = None
+
+
+def clear():
+    global _last_pane
+    _last_pane = None
+
+
+def _ancestor_comp(node):
+    curr = node
+    while curr is not None and getattr(curr, 'path', lambda: '/')() != '/':
+        if hasattr(curr, 'userData'):
+            role = curr.userData('soulshot.role') or ''
+            if role.startswith('comp:'):
+                return True
+        if hasattr(curr, 'type'):
+            t = curr.type()
+            tname = (t.name() if hasattr(t, 'name') else str(t)).split('::')[0]
+            if tname in ('copnet', 'cop2net', 'img'):
+                return True
+        curr = curr.parent() if hasattr(curr, 'parent') else None
+    return False
 
 
 def context(pane):
@@ -9,47 +31,21 @@ def context(pane):
         pwd = getattr(pane, 'pwd', lambda: None)()
         if pwd is None:
             return None
-        path = pwd.path() if hasattr(pwd, 'path') else ''
-        if path == '/obj' or path.startswith('/obj/'):
-            category = getattr(pwd, 'childTypeCategory', lambda: None)()
-            cat_name = category.name() if hasattr(category, 'name') else ''
-            if cat_name == 'Lop':
-                return 'stage'
-            return 'obj'
-        if path == '/stage' or path.startswith('/stage/'):
-            # Check comp first (comp networks or COP subnets under /stage)
-            curr = pwd
-            while curr is not None and getattr(curr, 'path', lambda: '/')() != '/':
-                if hasattr(curr, 'userData'):
-                    role = curr.userData('soulshot.role') or ''
-                    if role.startswith('comp:'):
-                        return 'comp'
-                if hasattr(curr, 'type'):
-                    t = curr.type()
-                    tname = t.name() if hasattr(t, 'name') else str(t)
-                    if tname in ('copnet', 'cop2net', 'img'):
-                        return 'comp'
-                curr = curr.parent() if hasattr(curr, 'parent') else None
-            return 'stage'
         category = getattr(pwd, 'childTypeCategory', lambda: None)()
         cat_name = category.name() if hasattr(category, 'name') else ''
         if cat_name in ('Cop2', 'CopNet', 'Cop'):
             return 'comp'
+        if cat_name == 'Top':
+            return None
         if cat_name == 'Lop':
             return 'stage'
-        # Check comp first (comp networks or COP subnets under other contexts)
-        curr = pwd
-        while curr is not None and getattr(curr, 'path', lambda: '/')() != '/':
-            if hasattr(curr, 'userData'):
-                role = curr.userData('soulshot.role') or ''
-                if role.startswith('comp:'):
-                    return 'comp'
-            if hasattr(curr, 'type'):
-                t = curr.type()
-                tname = t.name() if hasattr(t, 'name') else str(t)
-                if tname in ('copnet', 'cop2net', 'img'):
-                    return 'comp'
-            curr = curr.parent() if hasattr(curr, 'parent') else None
+        if _ancestor_comp(pwd):
+            return 'comp'
+        path = pwd.path() if hasattr(pwd, 'path') else ''
+        if path == '/obj' or path.startswith('/obj/'):
+            return 'obj'
+        if path == '/stage' or path.startswith('/stage/'):
+            return 'stage'
     except Exception:
         return None
     return None
@@ -110,6 +106,7 @@ def working_context():
 
 
 def _pick_network_editor(target_parent=None):
+    global _last_pane
     net_type = getattr(getattr(hou, 'paneTabType', None), 'NetworkEditor', None)
     if net_type is None or not hasattr(hou, 'ui'):
         return None
@@ -125,7 +122,7 @@ def _pick_network_editor(target_parent=None):
             if _last_pane in visible and _last_pane not in preferred:
                 preferred.append(_last_pane)
         except Exception:
-            pass
+            _last_pane = None
     if target_parent is not None:
         for pool in (preferred, visible, editors):
             for pane in pool:
@@ -231,9 +228,9 @@ def _stage_section(root, net, pane=None):
 
     # Walk upstream first (staying within section boundaries), then downstream for un-sourced branches.
     seen = {candidate}
-    queue = [n for n in getattr(candidate, 'inputs', lambda: ())() if n is not None and getattr(n, 'parent', lambda: None)() == net]
+    queue = deque(n for n in getattr(candidate, 'inputs', lambda: ())() if n is not None and getattr(n, 'parent', lambda: None)() == net)
     while queue:
-        node = queue.pop(0)
+        node = queue.popleft()
         if node in seen:
             continue
         seen.add(node)
@@ -252,9 +249,9 @@ def _stage_section(root, net, pane=None):
             if src is not None:
                 consumers.setdefault(src, []).append(child)
     seen = {candidate}
-    queue = list(consumers.get(candidate, ()))
+    queue = deque(consumers.get(candidate, ()))
     while queue:
-        node = queue.pop(0)
+        node = queue.popleft()
         if node in seen:
             continue
         seen.add(node)
@@ -269,6 +266,20 @@ def _stage_section(root, net, pane=None):
     return 'render'
 
 
+def _defer_center(pane, position):
+    def _run():
+        try:
+            _center_editor(pane, position)
+        except Exception:
+            pass
+    _run()
+    try:
+        from PySide6 import QtCore
+        QtCore.QTimer.singleShot(0, lambda: _center_editor(pane, position))
+    except Exception:
+        pass
+
+
 def show_shot(root, shot_id, mode):
     """Context-aware shot navigation for the active Network Editor and viewers."""
     from . import houdini as h, graph
@@ -277,9 +288,11 @@ def show_shot(root, shot_id, mode):
         comp = graph.optional(root, 'comp:' + shot_id)
         pane = _pick_network_editor(comp)
         if comp is not None and pane is not None:
+            pwd_changed = False
             if hasattr(pane, 'setPwd') and (not hasattr(pane, 'pwd') or pane.pwd() != comp):
                 try:
                     pane.setPwd(comp)
+                    pwd_changed = True
                 except Exception:
                     pass
             out_node = graph.optional(root, 'comp_output:' + shot_id)
@@ -295,20 +308,29 @@ def show_shot(root, shot_id, mode):
                     except Exception:
                         pass
                 try:
-                    _center_editor(pane, out_node.position())
+                    if pwd_changed:
+                        _defer_center(pane, out_node.position())
+                    else:
+                        _center_editor(pane, out_node.position())
                 except Exception:
                     pass
         return
 
     if mode == 'obj':
         from . import obj_workspace
-        target = obj_workspace.camera_for_shot(root, shot_id)
+        try:
+            target = obj_workspace.camera_for_shot(root, shot_id)
+        except Exception:
+            target = None
         if target is None:
             target = graph.optional(root, 'obj_animation:' + shot_id) or graph.optional(root, 'obj_mirror:' + shot_id)
         obj_node = getattr(hou, 'node', lambda p: None)('/obj')
         pane = _pick_network_editor(obj_node)
         if target is not None and pane is not None:
+            # Avoid ripping an artist out of /stage when only the SceneViewer is in /obj.
             if obj_node is not None and hasattr(pane, 'pwd') and pane.pwd() != obj_node:
+                if context(pane) != 'obj':
+                    return
                 try:
                     pane.setPwd(obj_node)
                 except Exception:
@@ -328,6 +350,15 @@ def show_shot(root, shot_id, mode):
         from . import pipeline
         net = h.network(root)
         pane = _pick_network_editor(net)
+        # Keep dynamic switch:* display flags intact instead of pinning to one shot branch.
+        display_node = None
+        try:
+            if hasattr(net, 'displayNode'):
+                display_node = net.displayNode()
+        except Exception:
+            display_node = None
+        if display_node is not None and (getattr(display_node, 'userData', lambda k: None)(h.ROLE) or '').startswith('switch:'):
+            return
         section = _stage_section(root, net, pane)
         target_role = pipeline.navigation_role(section) + shot_id
         node = graph.optional(root, target_role) or graph.optional(root, 'settings:' + shot_id)
@@ -346,9 +377,11 @@ def show_shot(root, shot_id, mode):
             if pane is None:
                 pane = _pick_network_editor(parent)
             if pane is not None:
+                pwd_changed = False
                 if hasattr(pane, 'pwd') and parent is not None and pane.pwd() != parent:
                     try:
                         pane.setPwd(parent)
+                        pwd_changed = True
                     except Exception:
                         pass
                 if hasattr(pane, 'setCurrentNode'):
@@ -357,7 +390,10 @@ def show_shot(root, shot_id, mode):
                     except Exception:
                         pass
                 try:
-                    _center_editor(pane, node.position())
+                    if pwd_changed:
+                        _defer_center(pane, node.position())
+                    else:
+                        _center_editor(pane, node.position())
                 except Exception:
                     pass
         return

@@ -81,10 +81,17 @@ def test_connection(server_url, timeout=4.0):
         }
 
 
-def build_worker_script(portable_hip, rop_path, start, end, kind, sync_wait_seconds=60, source_pattern=''):
+def build_worker_script(portable_hip, rop_path, start, end, kind, sync_wait_seconds=60, source_pattern='', crypto_pattern=''):
     """Generate a self-contained worker script that expands $VARs locally on each PC."""
     lines = [
-        'import os, time, hou',
+        'import os, sys, time, hou',
+        'shared_root = os.environ.get("SOULSHOT_ROOT", "").strip()',
+        'if shared_root:',
+        '    expanded_root = hou.expandString(shared_root).replace("\\\\", "/").rstrip("/")',
+        '    lib_dir = os.path.join(expanded_root, f"python{sys.version_info.major}.{sys.version_info.minor}libs")',
+        '    if os.path.isdir(lib_dir) and lib_dir not in sys.path: sys.path.insert(0, lib_dir)',
+        '    alt_lib = os.path.join(expanded_root, "python3.13libs")',
+        '    if os.path.isdir(alt_lib) and alt_lib not in sys.path: sys.path.insert(0, alt_lib)',
         f'hip_expr = {portable_hip!r}',
         f'rop_path = {rop_path!r}',
         f'start_frame = {int(start)}',
@@ -92,6 +99,7 @@ def build_worker_script(portable_hip, rop_path, start, end, kind, sync_wait_seco
         f'kind = {kind!r}',
         f'sync_wait = {max(0, int(sync_wait_seconds))}',
         f'source_pattern = {source_pattern!r}',
+        f'crypto_pattern = {crypto_pattern!r}',
         'hip_path = hou.expandString(hip_expr)',
         'deadline = time.monotonic() + sync_wait',
         'while not (os.path.isfile(hip_path) and os.path.getsize(hip_path) > 0):',
@@ -106,6 +114,10 @@ def build_worker_script(portable_hip, rop_path, start, end, kind, sync_wait_seco
         '    if hasattr(hou, "text") and hasattr(hou.text, "expandStringAtFrame"):',
         '        return hou.text.expandStringAtFrame(expr, frame)',
         '    return hou.expandStringAtFrame(expr, frame)',
+        'def _parm_at(parm, frame):',
+        '    if hasattr(parm, "evalAsStringAtFrame"):',
+        '        return parm.evalAsStringAtFrame(frame)',
+        '    return _expand_at(parm.unexpandedString(), frame)',
         'if kind == "render":',
         '    skip = rop.parm("skiprenderedframes")',
         '    if skip is not None:',
@@ -116,42 +128,49 @@ def build_worker_script(portable_hip, rop_path, start, end, kind, sync_wait_seco
         '                if cur.type().name().split("::")[0] in ("karmarendersettings", "karmarenderproperties"):',
         '                    pic = cur.parm("picture")',
         '                    if pic is not None:',
-        '                        out_dir = os.path.dirname(_expand_at(pic.evalAsString(), start_frame))',
+        '                        out_dir = os.path.dirname(_parm_at(pic, start_frame))',
         '                        if out_dir: os.makedirs(out_dir, exist_ok=True)',
         '                elif cur.type().name().split("::")[0] == "karmacryptomatte" and not cur.isBypassed():',
         '                    cpic = cur.parm("cryptopicture")',
         '                    if cpic is not None:',
-        '                        c_dir = os.path.dirname(_expand_at(cpic.evalAsString(), start_frame))',
+        '                        c_dir = os.path.dirname(_parm_at(cpic, start_frame))',
         '                        if c_dir: os.makedirs(c_dir, exist_ok=True)',
         'elif kind == "comp":',
-        '    for pname in ("picture", "filename", "outputfile"):',
+        '    for pname in ("picture", "filename", "outputfile", "copoutput"):',
         '        p = rop.parm(pname)',
         '        if p is not None:',
-        '            out_dir = os.path.dirname(_expand_at(p.evalAsString(), start_frame))',
+        '            out_dir = os.path.dirname(_parm_at(p, start_frame))',
         '            if out_dir: os.makedirs(out_dir, exist_ok=True)',
         '            break',
-        '    if source_pattern:',
+        '    wait_patterns = [p for p in (source_pattern, crypto_pattern) if p]',
+        '    if wait_patterns:',
         '        comp_deadline = time.monotonic() + sync_wait',
         '        for f in range(start_frame, end_frame + 1):',
-        '            src = _expand_at(source_pattern, f)',
-        '            while not (os.path.isfile(src) and os.path.getsize(src) > 0):',
-        '                if time.monotonic() >= comp_deadline:',
-        '                    raise RuntimeError(f"SoulShot comp worker timed out waiting for synced frame: {src}")',
-        '                time.sleep(1.0)',
+        '            for pat in wait_patterns:',
+        '                src = _expand_at(pat, f)',
+        '                while not (os.path.isfile(src) and os.path.getsize(src) > 0):',
+        '                    if time.monotonic() >= comp_deadline:',
+        '                        raise RuntimeError(f"SoulShot comp worker timed out waiting for synced frame: {src}")',
+        '                    time.sleep(1.0)',
         'rop.render(frame_range=(start_frame, end_frame, 1), verbose=True)',
     ]
     return '\n'.join(lines)
 
 
-def build_worker_command(portable_hip, rop_path, start, end, kind, sync_wait_seconds=60, source_pattern='', hfs=''):
+def build_worker_command(portable_hip, rop_path, start, end, kind, sync_wait_seconds=60, source_pattern='', crypto_pattern='', hfs=''):
     script = build_worker_script(
         portable_hip, rop_path, start, end, kind,
         sync_wait_seconds=sync_wait_seconds,
         source_pattern=source_pattern,
+        crypto_pattern=crypto_pattern,
     )
     encoded = base64.b64encode(script.encode('utf-8')).decode('ascii')
     hfs_clean = (hfs or '').strip().replace('\\', '/').rstrip('/')
-    exe = f'"{hfs_clean}/bin/hython"' if hfs_clean else 'hython'
+    if hfs_clean:
+        suffix = '.exe' if hfs_clean[1:3] == ':/' or hfs_clean.startswith('//') else ''
+        exe = f'"{hfs_clean}/bin/hython{suffix}"'
+    else:
+        exe = 'hython'
     return f'{exe} -c "import base64; exec(base64.b64decode(\'{encoded}\').decode(\'utf-8\'))"'
 
 
@@ -168,13 +187,13 @@ def _job_environment(machine_cfg):
         return {}
     return {
         'SOULSHOT_ROOT': shared,
-        'PYTHONPATH': shared + '/python3.13libs',
     }
 
 
-def build_shot_specs(root, project, shot_ids, portable_snapshot, farm_cfg, machine_cfg, batch_name):
+def build_shot_specs(root, project, shot_ids, portable_snapshot, farm_cfg, machine_cfg, batch_name, mode='both'):
     """Build per-shot HQueue Render and dependent Comp job specs."""
     from . import render_pipeline as rp
+    from .pipeline import prior_bypass
     selected = set(shot_ids) if shot_ids is not None else {s.id for s in project.shots}
     shots = sorted((s for s in project.shots if s.id in selected), key=shot_sort_key)
     env = _job_environment(machine_cfg)
@@ -188,8 +207,9 @@ def build_shot_specs(root, project, shot_ids, portable_snapshot, farm_cfg, machi
         render_spec = None
         comp_spec = None
         source_pattern = ''
+        crypto_pattern = ''
 
-        if shot.render_enabled:
+        if shot.render_enabled and mode in ('both', 'render'):
             rop = h.tagged(root, 'render:' + shot.id)
             native = optional(root, 'render_native:' + shot.id)
             pic_parm = native.parm('picture') if native is not None else None
@@ -222,12 +242,23 @@ def build_shot_specs(root, project, shot_ids, portable_snapshot, farm_cfg, machi
                 'tags': ['soulshot', batch_name, shot.key],
             }
 
-        if shot.comp_enabled and not farm_cfg['skip_comp_on_farm']:
+        if shot.comp_enabled and mode in ('both', 'comp') and not farm_cfg['skip_comp_on_farm']:
             comp_rop = h.tagged(root, 'comp_output:' + shot.id)
             if not source_pattern:
                 native = optional(root, 'render_native:' + shot.id)
                 pic_parm = native.parm('picture') if native is not None else None
                 source_pattern = (rp.raw(pic_parm) if pic_parm is not None else '') or project.output(shot)
+            crypto = optional(root, 'crypto:' + shot.id)
+            if crypto is not None and not prior_bypass(crypto):
+                p_parm = crypto.parm('doprimcrypto'); m_parm = crypto.parm('domtlcrypto')
+                if ((p_parm is not None and p_parm.evalAsInt()) or (m_parm is not None and m_parm.evalAsInt())):
+                    cpic = crypto.parm('cryptopicture')
+                    raw_c = rp.raw(cpic) if cpic is not None else ''
+                    if raw_c == rp.CRYPTO_EXPRESSION:
+                        try: crypto_pattern = rp.crypto_picture(source_pattern)
+                        except ValueError: crypto_pattern = ''
+                    elif raw_c:
+                        crypto_pattern = raw_c
             comp_group = farm_cfg['comp_client_group'] or farm_cfg['client_group']
             conds = _client_conditions(comp_group)
             chunks = farm.chunk_ranges(start, end, farm_cfg['comp_chunk_size'])
@@ -238,7 +269,8 @@ def build_shot_specs(root, project, shot_ids, portable_snapshot, farm_cfg, machi
                     'name': f'{shot.name} Comp ({label})',
                     'command': build_worker_command(
                         portable_snapshot, comp_rop.path(), c_start, c_end, 'comp',
-                        sync_wait_seconds=sync_wait, source_pattern=source_pattern, hfs=hfs,
+                        sync_wait_seconds=sync_wait, source_pattern=source_pattern,
+                        crypto_pattern=crypto_pattern, hfs=hfs,
                     ),
                     'priority': priority,
                     'minHosts': 1,
@@ -296,22 +328,35 @@ class HQueueBackend(farm.RenderBackend):
         server = normalize_server_url(machine_cfg.get('hqueue_server'))
         proxy = make_proxy(server, timeout=10.0)
         batch_name = f'{project.name}_{datetime.now().strftime("%Y%m%d_%H%M%S")}'
-        specs = build_shot_specs(root, project, shot_ids, portable_snapshot, farm_cfg, machine_cfg, batch_name)
+        specs = build_shot_specs(root, project, shot_ids, portable_snapshot, farm_cfg, machine_cfg, batch_name, mode=mode)
         if not specs:
             raise ValueError('No enabled shots to submit to HQueue.')
         jobs = []
-        for shot, render_spec, comp_spec in specs:
-            entry = {'shot': shot.name, 'shot_id': shot.id}
-            render_id = None
-            if render_spec is not None:
-                render_id = _extract_job_id(proxy.newjob(render_spec))
-                entry['render_job_id'] = render_id
-            if comp_spec is not None:
-                if render_id is not None:
-                    comp_spec['dependencies'] = [render_id]
-                comp_id = _extract_job_id(proxy.newjob(comp_spec))
-                entry['comp_job_id'] = comp_id
-            jobs.append(entry)
+        submitted_ids = []
+        try:
+            for shot, render_spec, comp_spec in specs:
+                entry = {'shot': shot.name, 'shot_id': shot.id}
+                render_id = None
+                if render_spec is not None:
+                    render_id = _extract_job_id(proxy.newjob(render_spec))
+                    entry['render_job_id'] = render_id
+                    submitted_ids.append(render_id)
+                if comp_spec is not None:
+                    if render_id is not None:
+                        comp_spec['dependencies'] = [render_id]
+                    comp_id = _extract_job_id(proxy.newjob(comp_spec))
+                    entry['comp_job_id'] = comp_id
+                    submitted_ids.append(comp_id)
+                jobs.append(entry)
+        except Exception:
+            if submitted_ids:
+                try:
+                    proxy.cancelJobs(submitted_ids)
+                except Exception:
+                    for jid in submitted_ids:
+                        try: proxy.cancelJob(jid)
+                        except Exception: pass
+            raise
         job_ids = [jid for j in jobs for jid in (j.get('render_job_id'), j.get('comp_job_id')) if jid is not None]
         msg = f'HQueue submitted {len(job_ids)} job(s) to {server} (IDs: {", ".join(map(str, job_ids))}).'
         return farm.SubmissionResult(
@@ -331,7 +376,7 @@ class HQueueBackend(farm.RenderBackend):
             proxy = make_proxy(machine_cfg.get('hqueue_server'), timeout=4.0)
             infos = proxy.getJobs(job_ids)
         except Exception as exc:
-            return f'HQueue status unavailable: {exc}', False
+            return f'HQueue status unavailable (retrying): {exc}', True
         counts = {'running': 0, 'waiting': 0, 'succeeded': 0, 'failed': 0, 'cancelled': 0}
         for info in infos or ():
             state = str(info.get('status', '')).lower() if isinstance(info, dict) else ''
@@ -364,8 +409,8 @@ class HQueueBackend(farm.RenderBackend):
         if not job_ids:
             return
         proxy = make_proxy(machine_cfg.get('hqueue_server'), timeout=5.0)
-        if hasattr(proxy, 'cancelJobs'):
+        try:
             proxy.cancelJobs(job_ids)
-        else:
+        except xmlrpc.client.Fault:
             for jid in job_ids:
                 proxy.cancelJob(jid)

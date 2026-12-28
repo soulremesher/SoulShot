@@ -57,21 +57,21 @@ def _create_chunked_task(root, shot, kind, tops, portable_snapshot, chunk_size, 
     if sched_parm is not None and scheduler is not None:
         sched_parm.set(scheduler.path())
     if kind == 'comp':
-        output = h.parameter(target, ('picture', 'filename', 'outputfile'), ('Output Picture', 'Output File', 'File Name'))
+        output = h.parameter(target, ('picture', 'filename', 'outputfile', 'copoutput'), ('Output Picture', 'Output File', 'File Name'))
         h.parameter(task, ('usecustomoutput',)).set(1)
         h.parameter(task, ('customoutput',)).set(output.name())
     return task
 
 
 @h.construction
-def build_parallel_queue(root, project, shot_ids, portable_snapshot, farm_cfg, machine_cfg):
+def build_parallel_queue(root, project, shot_ids, portable_snapshot, farm_cfg, machine_cfg, mode='both'):
     tops = h.tagged(root, 'topnet')
     batch.assert_idle(tops)
     selected = set(shot_ids) if shot_ids is not None else {s.id for s in project.shots}
     shots = sorted((s for s in project.shots if s.id in selected), key=shot_sort_key)
     enabled_shots = []
     for shot in shots:
-        kinds = batch.enabled_kinds(shot, 'both')
+        kinds = batch.enabled_kinds(shot, mode)
         if farm_cfg.get('skip_comp_on_farm'):
             kinds = [k for k in kinds if k != 'comp']
         if kinds:
@@ -79,7 +79,6 @@ def build_parallel_queue(root, project, shot_ids, portable_snapshot, farm_cfg, m
     if not enabled_shots:
         raise ValueError('No enabled shots selected for PDG Farm submission.')
 
-    scheduler = _ensure_farm_scheduler(tops, farm_cfg, machine_cfg)
     before = set(tops.children())
     history = batch.history_nodes(tops)
     old = {
@@ -92,65 +91,68 @@ def build_parallel_queue(root, project, shot_ids, portable_snapshot, farm_cfg, m
             raise ValueError(node.path() + ': disconnect this custom node from the generated queue before rebuilding.')
 
     tails = []
-    try:
-        final = h.tag(h.node_of(tops, ('merge',), 'SS_PENDING_FARM'), project, 'pending_all')
-        for col, (shot, kinds) in enumerate(enabled_shots):
-            x = 4 + col * 5
-            row = 0
-            tail = None
-            if 'render' in kinds:
-                rtask = _create_chunked_task(
-                    root, shot, 'render', tops, portable_snapshot,
-                    farm_cfg['chunk_size'], scheduler,
-                )
-                rtask.setPosition(h.hou.Vector2((x, -row * 3)))
-                row += 1
-                tail = rtask
-            if 'render' in kinds and 'comp' in kinds:
-                barrier = h.node_of(tops, ('waitforall', 'wait', 'pythonprocessor'), f'{h.slug(shot.name)}_RENDER_WAIT')
-                h.tag(barrier, project, f'batch_continue:{shot.id}')
-                barrier.setUserData('soulshot.canonical', shot.id)
-                barrier.setInput(0, tail)
-                barrier.setPosition(h.hou.Vector2((x, -row * 3)))
-                row += 1
-                tail = barrier
-            if 'comp' in kinds:
-                ctask = _create_chunked_task(
-                    root, shot, 'comp', tops, portable_snapshot,
-                    farm_cfg['comp_chunk_size'], scheduler,
-                )
+    with h.hou.undos.group('Build SoulShot PDG Farm Queue'):
+        try:
+            scheduler = _ensure_farm_scheduler(tops, farm_cfg, machine_cfg)
+            final = h.tag(h.node_of(tops, ('merge',), 'SS_PENDING_FARM'), project, 'pending_all')
+            for col, (shot, kinds) in enumerate(enabled_shots):
+                x = 4 + col * 5
+                row = 0
+                tail = None
+                if 'render' in kinds:
+                    rtask = _create_chunked_task(
+                        root, shot, 'render', tops, portable_snapshot,
+                        farm_cfg['chunk_size'], scheduler,
+                    )
+                    rtask.setPosition(h.hou.Vector2((x, -row * 3)))
+                    row += 1
+                    tail = rtask
+                if 'render' in kinds and 'comp' in kinds:
+                    barrier = h.node_of(tops, ('waitforall', 'wait', 'pythonprocessor'), f'{h.slug(shot.name)}_RENDER_WAIT')
+                    h.tag(barrier, project, f'batch_continue:{shot.id}')
+                    barrier.setUserData('soulshot.canonical', shot.id)
+                    barrier.setInput(0, tail)
+                    barrier.setPosition(h.hou.Vector2((x, -row * 3)))
+                    row += 1
+                    tail = barrier
+                if 'comp' in kinds:
+                    ctask = _create_chunked_task(
+                        root, shot, 'comp', tops, portable_snapshot,
+                        farm_cfg['comp_chunk_size'], scheduler,
+                    )
+                    if tail is not None:
+                        ctask.setInput(0, tail)
+                    ctask.setPosition(h.hou.Vector2((x, -row * 3)))
+                    row += 1
+                    tail = ctask
                 if tail is not None:
-                    ctask.setInput(0, tail)
-                ctask.setPosition(h.hou.Vector2((x, -row * 3)))
-                row += 1
-                tail = ctask
-            if tail is not None:
-                tails.append(tail)
-        for idx, tail in enumerate(tails):
-            final.setInput(idx, tail)
-        final.setPosition(h.hou.Vector2((4, -9)))
-    except Exception:
-        for node in reversed(tuple(n for n in tops.children() if n not in before)):
-            node.destroy()
-        h._node_cache.clear()
-        raise
+                    tails.append(tail)
+            for idx, tail in enumerate(tails):
+                final.setInput(idx, tail)
+            final.setPosition(h.hou.Vector2((4, -9)))
+        except Exception:
+            for node in reversed(tuple(n for n in tops.children() if n not in before)):
+                node.destroy()
+            h._node_cache.clear()
+            raise
 
-    if old and hasattr(tops, 'deleteItems'):
-        tops.deleteItems(tuple(old))
-    else:
-        for node in old:
-            node.destroy()
-    h._node_cache.clear()
-    h.tag(final, project, 'all_shots')
-    final.setName('ALL_SHOTS', unique_name=True)
-    final.setDisplayFlag(True)
-    tops.setUserData('soulshot.queue_mode', 'pdg_farm')
-    return final
+        if old and hasattr(tops, 'deleteItems'):
+            tops.deleteItems(tuple(old))
+        else:
+            for node in old:
+                node.destroy()
+        h._node_cache.clear()
+        h.tag(final, project, 'all_shots')
+        final.setName('ALL_SHOTS', unique_name=True)
+        final.setDisplayFlag(True)
+        tops.setUserData('soulshot.queue_mode', 'pdg_farm')
+        return final
 
 
 class PDGFarmBackend(farm.RenderBackend):
     name = 'pdg_farm'
     label = 'PDG Farm (HQueue TOP)'
+    thread_safe_status = False
 
     def preflight(self, root, project, shot_ids, mode, farm_cfg, machine_cfg):
         issues = farm.preflight_common(
@@ -158,14 +160,23 @@ class PDGFarmBackend(farm.RenderBackend):
             snapshot_candidate=farm_cfg.get('snapshot_dir') or '$HIP',
         )
         tops = h.tagged(root, 'topnet')
-        batch.assert_idle(tops)
+        try:
+            batch.assert_idle(tops)
+        except ValueError as exc:
+            issues.append(farm.PreflightIssue('error', str(exc)))
         custom_sched = (farm_cfg.get('scheduler_node') or '').strip()
-        if custom_sched and tops.node(custom_sched) is None:
-            issues.append(farm.PreflightIssue('error', f'Scheduler node "{custom_sched}" not found in {tops.path()}.'))
+        if custom_sched:
+            if tops.node(custom_sched) is None:
+                issues.append(farm.PreflightIssue('error', f'Scheduler node "{custom_sched}" not found in {tops.path()}.'))
+        else:
+            if not (machine_cfg.get('hqueue_server') or '').strip():
+                issues.append(farm.PreflightIssue('error', 'HQueue Server URL is not configured in Farm Settings.'))
+            if not (machine_cfg.get('hqueue_hqroot') or '').strip():
+                issues.append(farm.PreflightIssue('warning', 'HQueue $HQROOT shared directory is blank; PDG Farm workers may fail to sync.'))
         return issues
 
     def submit(self, root, project, shot_ids, mode, snapshot, portable_snapshot, farm_cfg, machine_cfg):
-        final = build_parallel_queue(root, project, shot_ids, portable_snapshot, farm_cfg, machine_cfg)
+        final = build_parallel_queue(root, project, shot_ids, portable_snapshot, farm_cfg, machine_cfg, mode=mode)
         final.cookWorkItems(block=False)
         return farm.SubmissionResult(
             backend=self.name,
@@ -181,3 +192,12 @@ class PDGFarmBackend(farm.RenderBackend):
         if receipt.queue is not None:
             return batch.progress(receipt.queue)
         return 'PDG Farm status unavailable.', False
+
+    def cancel(self, receipt, machine_cfg):
+        queue = receipt.queue
+        if queue is None:
+            return
+        pdg_node = queue.getPDGNode() if hasattr(queue, 'getPDGNode') else None
+        ctx = getattr(pdg_node, 'context', None) if pdg_node is not None else None
+        if ctx is not None and hasattr(ctx, 'cancelCook'):
+            ctx.cancelCook()

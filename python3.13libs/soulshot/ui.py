@@ -110,7 +110,8 @@ class CenteredChecks(QtWidgets.QStyledItemDelegate):
 
         row_bg=ui_style.mix(canvas,c['accent'],c['accent_soft'].alphaF()) if is_active else (c['surface_panel'] if is_bulk else canvas)
         base_ink=c['text_on_accent_soft'] if is_active else c['field_text']
-        dimmed_ink=ui_style.mix(base_ink,row_bg,.50)
+        dimmed_ink=(ui_style.readable(row_bg,ui_style.mix(base_ink,row_bg,.25),4.5)
+                    if is_active else ui_style.mix(base_ink,row_bg,.50))
         ink=c['disabled'] if not enabled else (dimmed_ink if is_omitted else base_ink)
 
         is_status=index.column()==STATUS_COLUMN and index.data(QtCore.Qt.ItemDataRole.UserRole) is not None
@@ -164,7 +165,9 @@ class CenteredChecks(QtWidgets.QStyledItemDelegate):
                 tint=QtGui.QColor.fromRgbF(*theme_color(workflow.SECTION.get(text,'layout')))
                 fill=ui_style.mix(row_bg,tint,.22)
                 pill_border=QtGui.QColor(tint.red(),tint.green(),tint.blue(),95)
-                status_ink=ui_style.readable(fill,tint)
+                status_ink=ui_style.readable(fill,tint,4.5)
+                if ui_style._contrast_ratio(fill,status_ink)<4.5:
+                    status_ink=ui_style.readable(fill,base_ink,4.5)
             height=min(max(22,opt.fontMetrics.height()+8),max(16,opt.rect.height()-4))
             width=min(opt.rect.width()-12,opt.fontMetrics.horizontalAdvance(text)+height+20)
             rect=QtCore.QRectF(opt.rect.left()+8,opt.rect.center().y()-height/2,width,height)
@@ -232,6 +235,7 @@ class SceneDialog(QtWidgets.QDialog):
                        'Configure project folders, timing, Karma defaults, and AOVs.' if editing
                        else 'Configure SoulShot folders, frame rate, and default Karma settings.')
         scroll=QtWidgets.QScrollArea();scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
         content=QtWidgets.QWidget();fields=QtWidgets.QVBoxLayout(content)
         fields.setContentsMargins(0,0,4,0);fields.setSpacing(10)
@@ -890,6 +894,7 @@ class ShotDialog(QtWidgets.QDialog):
         general.setSpacing(10)
         scroll=QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
         scroll.setWidget(general_page)
         layout.addWidget(scroll,1)
@@ -920,6 +925,7 @@ class ShotDialog(QtWidgets.QDialog):
         timing.addRow(self.seconds)
         self.before,self.after = spin(shot.handles_before),spin(shot.handles_after)
         handles = QtWidgets.QHBoxLayout()
+        handles.setSpacing(8)
         handles.addWidget(self.before,1)
         handles.addWidget(QtWidgets.QLabel('before / after'))
         handles.addWidget(self.after,1)
@@ -931,6 +937,7 @@ class ShotDialog(QtWidgets.QDialog):
         render_form.addRow(self.full_render_range)
         self.render_start,self.render_end = (spin(value,-100000) for value in shot.render_range)
         render_row = QtWidgets.QHBoxLayout()
+        render_row.setSpacing(8)
         for label,widget in (('Start',self.render_start),('End',self.render_end)):
             render_row.addWidget(QtWidgets.QLabel(label));render_row.addWidget(widget,1)
         render_form.addRow(render_row)
@@ -959,9 +966,12 @@ class ShotDialog(QtWidgets.QDialog):
             self.obj_camera.setPlaceholderText('Empty = use the LOP camera')
             camera_row = QtWidgets.QHBoxLayout()
             camera_row.setContentsMargins(0,0,0,0)
+            camera_row.setSpacing(6)
             camera_row.addWidget(self.obj_camera,1)
-            button('Select...',self.browse_obj_camera,camera_row)
-            button('Clear',self.obj_camera.clear,camera_row)
+            sel_btn = button('Select...',self.browse_obj_camera,camera_row)
+            clr_btn = button('Clear',self.obj_camera.clear,camera_row)
+            for b in (sel_btn, clr_btn):
+                b.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed)
             camera_form.addRow('OBJ camera',camera_row)
         else:
             self.obj_camera.hide()
@@ -1189,6 +1199,7 @@ class AOVDialog(QtWidgets.QDialog):
         layout=ui_style.dialog_layout(self)
         dialog_heading(layout,project.name+' - Project AOVs','Project AOVs and Cryptomattes apply to every shot and are inherited by new shots.')
         scroll=QtWidgets.QScrollArea();scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
         content=QtWidgets.QWidget();fields_layout=QtWidgets.QVBoxLayout(content)
         fields_layout.setContentsMargins(0,0,4,0);fields_layout.setSpacing(10)
@@ -1298,10 +1309,12 @@ class Panel(QtWidgets.QWidget):
         ui_style.compact_button(self.next_button)
         controls.addLayout(activebar)
         self.table = QtWidgets.QTreeWidget()
+        self.table.setObjectName('soulshotTable')
         self.table.setHeaderLabels(['Shot','Frames','Render range','Duration','Status','Description','Render queue','Comp queue','Preview','Edit'])
         self.bulk_row=QtWidgets.QTreeWidgetItem(['All shots'])
         self.bulk_row.setFlags(QtCore.Qt.ItemFlag.ItemIsEnabled | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
-        self.bulk_row.setSizeHint(0,QtCore.QSize(0,34))
+        fm = self.table.fontMetrics()
+        self.bulk_row.setSizeHint(0,QtCore.QSize(0,max(28,fm.height()+10)+6))
         self.table.addTopLevelItem(self.bulk_row)
         self.table.setItemDelegate(CenteredChecks(self.table))
         self.table.setRootIsDecorated(False)
@@ -1309,13 +1322,12 @@ class Panel(QtWidgets.QWidget):
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
         self.table.setUniformRowHeights(True)
         self.table.header().setStretchLastSection(False)
-        fm = self.table.fontMetrics()
         self.table.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(0,max(125,fm.horizontalAdvance('Shot_000_AAA')+34))
-        self.table.setColumnWidth(1,max(88,fm.horizontalAdvance('10000-10100')+20))
-        self.table.setColumnWidth(RENDER_RANGE_COLUMN,max(102,fm.horizontalAdvance('Render range')+24))
-        self.table.setColumnWidth(3,max(74,fm.horizontalAdvance('Duration')+20))
-        self.table.setColumnWidth(STATUS_COLUMN,max(138,fm.horizontalAdvance('In Progress')+56))
+        self.table.setColumnWidth(0,max(120,fm.horizontalAdvance('Shot_000_AAA')+26))
+        self.table.setColumnWidth(1,max(84,fm.horizontalAdvance('10000-10100')+18))
+        self.table.setColumnWidth(RENDER_RANGE_COLUMN,max(108,fm.horizontalAdvance('Render range')+30))
+        self.table.setColumnWidth(3,max(76,fm.horizontalAdvance('Duration')+26))
+        self.table.setColumnWidth(STATUS_COLUMN,max(128,fm.horizontalAdvance('In Progress')+44))
         self.table.headerItem().setToolTip(RENDER_RANGE_COLUMN,'Double-click to adjust the inclusive render frame range.')
         self.table.header().setSectionResizeMode(DESCRIPTION_COLUMN,QtWidgets.QHeaderView.ResizeMode.Stretch)
         self.table.header().setSectionResizeMode(EDIT_COLUMN, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
@@ -1398,20 +1410,17 @@ class Panel(QtWidgets.QWidget):
         self.message.setProperty('soulshotText','footer')
         self.message.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         side.addWidget(self.message)
+        self._sidebar=sidebar
         self.splitter.addWidget(sidebar)
         self.splitter.setStretchFactor(0,1)
         self.splitter.setStretchFactor(1,0)
         # Size to the native tab labels, not the largest page's sizeHint.
-        sidebar_width=max(230,self.tabs.tabBar().sizeHint().width()+12)
-        sidebar.setMinimumWidth(sidebar_width)
-        sidebar.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred,QtWidgets.QSizePolicy.Policy.Expanding)
-        self.splitter.setSizes([900,sidebar_width])
         self.preview_timer=QtCore.QTimer(self)
         self.preview_timer.setInterval(1000)
         self.preview_timer.timeout.connect(self.preview_progress)
         self.navigation_shortcut = QtGui.QShortcut(QtGui.QKeySequence('Shift+Q'),self)
         self.navigation_shortcut.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self.navigation_shortcut.activated.connect(self.open_navigation)
+        self.navigation_shortcut.activated.connect(self._shortcut_navigation)
         from . import shortcuts
         for seq,slot in (('Alt+Q',shortcuts.open_navigation),('Alt+W',shortcuts.open_shot_wheel),('Alt+E',shortcuts.open_context_wheel)):
             sc=QtGui.QShortcut(QtGui.QKeySequence(seq),self)
@@ -1420,11 +1429,20 @@ class Panel(QtWidgets.QWidget):
         self.active.currentIndexChanged.connect(self.activate)
         h.subscribe(self)
         ui_style.install(self,track_sections=True).changed.connect(self.theme_changed)
+        sidebar_width=self._sync_sidebar_width()
+        self.splitter.setSizes([900,sidebar_width])
         self.refresh()
+
+    def _sync_sidebar_width(self):
+        sidebar_width=max(250,self.tabs.tabBar().sizeHint().width()+24)
+        self._sidebar.setMinimumWidth(sidebar_width)
+        self._sidebar.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred,QtWidgets.QSizePolicy.Policy.Expanding)
+        return sidebar_width
 
     def theme_changed(self):
         if not isValid(self):
             return
+        self._sync_sidebar_width()
         self.table.viewport().update()
         try:
             root=h.scene_root()
@@ -1480,13 +1498,19 @@ class Panel(QtWidgets.QWidget):
             if ready:
                 from . import graph
                 try:
-                    aovs.watch(root);graph.watch(root)
                     view_signature=(root.sessionId(),root.userData(h.DATA),root.userData('soulshot.ui_render_mode'),self.show_omitted.isChecked())
                 except getattr(hou,'ObjectWasDeleted',RuntimeError):
                     roots = []
                     ready = False
                     root = None
                 if view_signature is not None and view_signature==getattr(self,'_view_signature',None):return
+                if ready:
+                    try:
+                        aovs.watch(root);graph.watch(root)
+                    except getattr(hou,'ObjectWasDeleted',RuntimeError):
+                        roots = []
+                        ready = False
+                        root = None
             if ready:
                 try:
                     project=h._read(root)
@@ -1534,7 +1558,17 @@ class Panel(QtWidgets.QWidget):
                             self._shot_menu_signature=signature
                         if getattr(self,'_theme_root',None)!=root.sessionId():
                             from .theme import sync_project
+                            from . import farm as farm_mod
                             sync_project(root);self._theme_root=root.sessionId()
+                            try:
+                                saved_receipt=farm_mod.load_receipt(root)
+                                if saved_receipt is not None and self._farm_receipt is None:
+                                    self._farm_receipt=saved_receipt
+                                    self.cancel_farm_button.setVisible(True)
+                                    self.preview_timer.setInterval(5000)
+                                    self.preview_timer.start()
+                            except Exception:
+                                pass
                         with QtCore.QSignalBlocker(self.render_mode):
                             self.render_mode.setCurrentIndex(1 if root.userData('soulshot.ui_render_mode')=='preview' else 0)
                         self._sync_farm_controls(project)
@@ -1585,13 +1619,14 @@ class Panel(QtWidgets.QWidget):
                             if edit_cell is None:
                                 edit_cell=QtWidgets.QWidget()
                                 edit_layout=QtWidgets.QVBoxLayout(edit_cell)
-                                edit_layout.setContentsMargins(6,4,6,4)
+                                edit_layout.setContentsMargins(6,3,6,3)
                                 edit_layout.setSpacing(0)
+                                edit_layout.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
                                 edit_button=QtWidgets.QToolButton(edit_cell)
                                 edit_button.setObjectName('soulshotEdit')
                                 edit_button.setText('Edit')
                                 edit_button.setAutoRaise(False)
-                                edit_button.setMinimumSize(58,28)
+                                edit_button.setMinimumWidth(58)
                                 edit_button.setToolTip('Edit shot timing, camera source, resolution and description')
                                 font=edit_button.font();font.setBold(True);edit_button.setFont(font)
                                 edit_button.clicked.connect(lambda checked=False,sid=shot.id:self.edit_by_id(sid))
@@ -1599,12 +1634,12 @@ class Panel(QtWidgets.QWidget):
                                 self.table.setItemWidget(item,EDIT_COLUMN,edit_cell)
                             else:
                                 edit_button=edit_cell.findChild(QtWidgets.QToolButton,'soulshotEdit')
-                            # Let the native button's font/style metrics determine the row height.
-                            row_height=max(28,edit_button.minimumSizeHint().height(),edit_button.sizeHint().height())
+                            # Let the button's font metrics determine a crisp, centered row height.
+                            row_height=max(28,edit_button.fontMetrics().height()+10)
                             edit_button.setFixedHeight(row_height)
-                            item.setSizeHint(0,QtCore.QSize(0,row_height+8))
+                            item.setSizeHint(0,QtCore.QSize(0,row_height+6))
                             if not bulk_sized:
-                                self.bulk_row.setSizeHint(0,QtCore.QSize(0,row_height+8))
+                                self.bulk_row.setSizeHint(0,QtCore.QSize(0,row_height+6))
                                 bulk_sized=True
                             active=shot.id==project.active
                             if item.data(0, ACTIVE_ROLE) != active:
@@ -1878,6 +1913,12 @@ class Panel(QtWidgets.QWidget):
     def show_tops(self):
         self.show_node(h.tagged(self.root(),'all_shots'))
 
+    def _shortcut_navigation(self):
+        focus=QtWidgets.QApplication.focusWidget()
+        if isinstance(focus,(QtWidgets.QLineEdit,QtWidgets.QPlainTextEdit,QtWidgets.QTextEdit)):
+            return
+        self.open_navigation()
+
     @guarded
     def open_navigation(self):
         self.current()
@@ -2038,7 +2079,11 @@ class Panel(QtWidgets.QWidget):
                                  (' - '+data['current_shot'] if data.get('current_shot') else '')+
                                  ('. See TOP work-item logs for details.' if not running else ''))
             if not running:
-                if data['status'] not in ('failed','complete'):preview_files.mark(manifest,'incomplete')
+                if data['status'] not in ('failed','complete'):
+                    try:
+                        preview_files.mark(manifest,'incomplete')
+                    except PermissionError:
+                        pass
                 self.preview_timer.stop()
         except (hou.Error,RuntimeError,ValueError,OSError,AttributeError):
             self.preview_timer.stop()
@@ -2080,7 +2125,7 @@ class Panel(QtWidgets.QWidget):
         if QtWidgets.QMessageBox.question(
                 self, "Submit SoulShot Queue", prompt) != QtWidgets.QMessageBox.StandardButton.Yes:
             return
-        submission = batch.submit(root, selected, mode)
+        submission = batch.submit(root, selected, mode, preflight_checked=(backend_name != 'local'))
         if isinstance(submission, farm_mod.SubmissionResult):
             self._final_job = None
             self._preview_job = None

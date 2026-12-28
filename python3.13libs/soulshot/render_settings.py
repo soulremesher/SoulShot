@@ -2,6 +2,11 @@ import hou
 from . import houdini as h
 
 _NON_VALUE_TEMPLATE_NAMES=('Button','Folder','FolderSet','Label','Separator','Data')
+_SKIP_EXACT_NAMES = frozenset({
+    'primpath', 'renderproductsparentprimpath', 'rendervarsparentprimpath',
+    'picture', 'filename', 'outputfile', 'productname', 'camera',
+    'resolution', 'resolutionx', 'resolutiony', 'pixelaspectratio',
+})
 
 
 def _is_non_value(parm):
@@ -15,6 +20,8 @@ def _is_non_value(parm):
 @h.construction
 def copy_render_settings(root,source_id,target_id):
     """Explicit one-time native parameter copy, retaining destination identity."""
+    if source_id == target_id:
+        return
     from . import batch, aovs, preview
     from .graph import optional
     from .settings import resolve_shot_settings
@@ -24,10 +31,11 @@ def copy_render_settings(root,source_id,target_id):
     project=adopt(root,[source_id,target_id])
     source=h.tagged(root,'render_native:'+source_id)
     target=h.tagged(root,'render_native:'+target_id)
+    had_crypto=optional(root,'crypto:'+target_id) is not None
     with hou.undos.group('Copy shot render settings'),transaction(root,[target_id]):
         for parm in source.parms():
             name=parm.name().lower()
-            if any(token in name for token in ('path','picture','filename','productname','camera','resolution','pixelaspect')):
+            if name in _SKIP_EXACT_NAMES or name.endswith(('primpath','filepath','filename','picture','productname')):
                 continue
             if _is_non_value(parm):
                 continue
@@ -45,6 +53,7 @@ def copy_render_settings(root,source_id,target_id):
         for key in eligible:
             if key in source_shot.overrides:target_shot.overrides[key]=source_shot.overrides[key]
             else:target_shot.overrides.pop(key,None)
+        target_shot.cryptomatte=any(resolve_shot_settings(project,target_shot)['crypto'].values())
         h.save(root,project)
         saved_shot=h.load(root).shot(target_id)
         h.configure_native_settings(target,project,saved_shot)
@@ -55,4 +64,6 @@ def copy_render_settings(root,source_id,target_id):
             value='BRAY_HdKarmaXPU' if resolve_shot_settings(project,saved_shot)['karma']['engine']=='xpu' else 'BRAY_HdKarma'
             if renderer.evalAsString()!=value:renderer.set(value)
         preview.ensure(root,saved_shot)
+        if (optional(root,'crypto:'+target_id) is not None) != had_crypto:
+            h.organize(root)
     h.notify()

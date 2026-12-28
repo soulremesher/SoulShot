@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
 
 # Temporary and build artifacts
 work/
@@ -9,3 +10,10 @@ work/
 *.tmp
 .DS_Store
 Thumbs.db
+backup/
+preview_test/
+*.hip
+*.hipnc
+*.hiplc
+*.bgeo.sc
+*.usda

@@ -32,7 +32,10 @@ def choose(parm,tokens,labels):
                 if template.type()==hou.parmTemplateType.String:
                     value=items[match]
                 elif getattr(template,'menuUseToken',lambda:False)():
-                    value=int(items[match])
+                    try:
+                        value=int(items[match])
+                    except (TypeError,ValueError):
+                        value=items[match]
                 else:
                     value=match
                 if parm.eval()!=value:_set_parm(parm,value)
@@ -78,7 +81,7 @@ def raw(parm):
 def owned(node,key,value,fresh=False,legacy=()):
     parm=h.parameter(node,(key,));fields=json.loads(node.userData(FIELDS) or '{}');current=raw(parm)
     if fresh or current==fields.get(key) or current==value or current in legacy:
-        if current!=value:parm.set(value,follow_parm_reference=False)
+        if current!=value:_set_parm(parm,value)
         fields[key]=value
         encoded=json.dumps(fields)
         if node.userData(FIELDS)!=encoded:node.setUserData(FIELDS,encoded)
@@ -142,7 +145,7 @@ def ensure_beauty(root,shot,create=False):
             h.parameter(node,('flatteninput',)).set(1)
             h.parameter(node,('primoldname',)).set('@name')
         parent_parm=native.parm('renderproductsparentprimpath')
-        parent=(parent_parm.evalAsString().rstrip('/') if parent_parm is not None else '/Render/Products')
+        parent=(parent_parm.evalAsString().rstrip('/') if parent_parm is not None else '/Render/Products') or '/Render/Products'
         for key,value in (('primpattern',parent+'/renderproduct'),('primnewname','Beauty')):
             parm=h.parameter(node,(key,))
             if raw(parm)!=value:_set_parm(parm,value)
@@ -163,7 +166,7 @@ def ensure_beauty(root,shot,create=False):
 def crypto_picture(beauty):
     directory,sep,filename=beauty.replace('\\','/').rpartition('/')
     if not filename or filename.lower() in ('ip','md','idisplay'):raise ValueError('Cryptomatte needs a file beauty output.')
-    stem=re.sub(r'\.[Ee][Xx][Rr]$','',filename)
+    stem=re.sub(r'\.[^./\\]+$','',filename)
     frame=re.search(r'([._-](?:\$(?:\{F\d*\}|F\d*)|%0?\d*d|#+|<frame>|-?\d+))$',stem)
     stem=stem[:frame.start()]+'_crypto'+stem[frame.start():] if frame else stem+'_crypto'
     return (directory+sep if sep else '')+stem+'.exr'
@@ -227,11 +230,17 @@ def _eval_at(parm,frame):
         return parm.evalAsStringAtFrame(frame)
     return parm.evalAsString()
 
+def _eval_int_at(parm,frame):
+    if parm is None:return None
+    if frame is not None and hasattr(parm,'evalAsIntAtFrame'):
+        return parm.evalAsIntAtFrame(frame)
+    return parm.evalAsInt()
+
 def output_layer(node,frame=None):
     from .graph import optional
     from .pipeline import prior_bypass
     root=h.project_root(node);sid=(node.userData(h.ROLE) or '').rsplit(':',1)[-1]
-    h._read(root).shot(sid);native=h.tagged(root,'render_native:'+sid)
+    shot=h._read(root).shot(sid);native=h.tagged(root,'render_native:'+sid)
     parent_parm=native.parm('renderproductsparentprimpath')
     parent=(_eval_at(parent_parm,frame) if parent_parm is not None else '/Render/Products').rstrip('/') or '/Render/Products'
     old=parent+'/renderproduct'
@@ -241,7 +250,7 @@ def output_layer(node,frame=None):
     beauty_pic=_eval_at(native.parm('picture'),frame)
     records=[]
     if old!=beauty:
-        records.append((_eval_at(native.parm('primpath'),frame) or settings_path(h._read(root).shot(sid)),'',['delete rel products = [<'+old+'>]','append rel products = [<'+beauty+'>]']))
+        records.append((_eval_at(native.parm('primpath'),frame) or settings_path(shot),'',['delete rel products = [<'+old+'>]','append rel products = [<'+beauty+'>]']))
     records.append((beauty,'RenderProduct',[
         'token productName = '+json.dumps(beauty_pic),
         'string driver:parameters:OpenEXR:compression = "dwab"',
@@ -252,9 +261,9 @@ def output_layer(node,frame=None):
         toggles_on=True
         if ((p_parm is not None and p_parm.eval() is not None)
                 or (m_parm is not None and m_parm.eval() is not None)):
-            toggles_on=bool((p_parm is not None and p_parm.evalAsInt()) or (m_parm is not None and m_parm.evalAsInt()))
+            toggles_on=bool((p_parm is not None and _eval_int_at(p_parm,frame)) or (m_parm is not None and _eval_int_at(m_parm,frame)))
         if toggles_on:
-            path=_eval_at(matte.parm('renderproductpath'),frame) or product_path(h._read(root).shot(sid))
+            path=_eval_at(matte.parm('renderproductpath'),frame) or product_path(shot)
             picture=matte.parm('cryptopicture')
             filename=None
             if picture is not None and raw(picture)==CRYPTO_EXPRESSION:

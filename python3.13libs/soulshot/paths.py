@@ -7,7 +7,7 @@ import hou
 
 _VAR_PREFIX_RE = re.compile(r'^(\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*))(?=/|\\|$)')
 _WIN_DRIVE_RE = re.compile(r'^[A-Za-z]:/')
-_SET_VAR_RE = re.compile(r'^\s*(?:set\s+-[gs]\s+)?([A-Za-z_]\w*)\s*=', re.M)
+_SET_VAR_RE = re.compile(r'^\s*(?:set\s+-[gs]\s+|setenv\s+)?([A-Za-z_]\w*)\s*=', re.M)
 _VALID_VAR_RE = re.compile(r'^[A-Za-z_]\w*$')
 _DRIVE_ONLY_RE = re.compile(r'^[A-Za-z]:$')
 
@@ -48,11 +48,14 @@ _BUILTINS = frozenset(('HIP','JOB','HOME','USERPROFILE','HFS','HH','HSITE',
 _OS_ENV_DENYLIST = frozenset(('ONEDRIVE','ONEDRIVECOMMERCIAL','ONEDRIVECONSUMER',
     'APPDATA','LOCALAPPDATA','PUBLIC','PROGRAMDATA','PROGRAMFILES','PROGRAMFILES(X86)',
     'COMMONPROGRAMFILES','COMMONPROGRAMFILES(X86)','WINDIR','SYSTEMROOT','HOMEPATH',
+    'USERPROFILE','HOME','TEMP','TMP','TMPDIR','HFS','HH','H','HOUDINI_USER_PREF_DIR',
+    'HOUDINI_TEMP_DIR','CUDA_PATH',
     'COMSPEC','SOULSHOT_ROOT','SOULSHOT','SOULASSETLIB'))
 
 
-def variable_roots():
+def variable_roots(exclude=()):
     """Directory aliases available at Save time, including HIP/global variables."""
+    excluded = {name.upper() for name in exclude}
     names=set(os.environ)|{'HIP','JOB'}
     # Python caches os.environ; Houdini's putenv/packages can change the native
     # process environment afterwards. Qt reads a fresh, read-only snapshot.
@@ -70,7 +73,7 @@ def variable_roots():
                 names.update(_SET_VAR_RE.findall(listing))
     roots=[]
     for name in names:
-        if not _VALID_VAR_RE.match(name) or name.upper() in _OS_ENV_DENYLIST:continue
+        if not _VALID_VAR_RE.match(name) or name.upper() in _OS_ENV_DENYLIST or name.upper() in excluded:continue
         try:value=hou.expandString('$'+name)
         except Exception:value=os.environ.get(name,'')
         if not isinstance(value,str) or not value or any(c in value for c in '$`;\r\n'):continue

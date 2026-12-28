@@ -55,15 +55,17 @@ def _is_string_parm(p):
 @contextmanager
 def transaction(root,global_parameters=False):
     """Restore graph and touched configuration if a migration/cook fails."""
-    nodes=tuple(h.network(root).children())
+    top_nodes=tuple(h.network(root).children())
+    nodes=tuple(dict.fromkeys((*top_nodes,*h.managed_nodes(root))))
     records={}
     global_names=tuple((h.load(root).global_aovs or {}).keys()) if global_parameters else ()
     comments={n:n.comment() for n in nodes if hasattr(n,"comment")}
     for n in nodes:
         data=dict(n.userDataDict()) if hasattr(n,'userDataDict') else dict(n.data)
         parms=[]
+        role=n.userData(h.ROLE) or ''
         # Only helpers are edited in-place; originals being replaced retain values.
-        if (n.userData(h.ROLE) or '').startswith(('beauty_','render:','comp_input:')):
+        if role.startswith(('beauty_','render:','comp_input:','comp_output:','char_animation:')):
             for p in (n.parms() if hasattr(n,'parms') else n.params.values()):
                 if not _is_value_parm(p):continue
                 try:
@@ -76,41 +78,64 @@ def transaction(root,global_parameters=False):
                     else:
                         parms.append((p,(),p.eval(),False))
                 except Exception:pass
-        if global_parameters and (n.userData(h.ROLE) or '').startswith(('render_native:','crypto:')):
-            names=(global_names if (n.userData(h.ROLE) or '').startswith('render_native:') else ('doprimcrypto','domtlcrypto'))
+        if global_parameters and role.startswith(('render_native:','crypto:')):
+            if role.startswith('render_native:'):
+                names=tuple(dict.fromkeys((*global_names,'dooutputcs','outputcs','picture','primpath','resolution','engine','samples')))
+            else:
+                names=('doprimcrypto','domtlcrypto')
             for name in names:
                 p=n.parm(name)
                 if p is None or not _is_value_parm(p):continue
-                try:parms.append((p,p.keyframes() if hasattr(p,'keyframes') else (),p.evalAsInt(),False))
+                try:
+                    keys=p.keyframes() if hasattr(p,'keyframes') else ()
+                    if _is_string_parm(p):
+                        val=p.unexpandedString() if hasattr(p,'unexpandedString') else p.eval()
+                        parms.append((p,keys,val,True))
+                    else:
+                        parms.append((p,keys,p.eval(),False))
                 except Exception:pass
         records[n]=(n.name(),n.position(),n.inputs(),data,
                     n.isBypassed() if hasattr(n,'isBypassed') else None,parms)
     try:yield
     except Exception:
         for n,(_,_,wires,_,_,_) in records.items():
-            for i in range(max(len(n.inputs()),len(wires))):n.setInput(i,wires[i] if i<len(wires) else None)
-        for n in reversed(h.network(root).children()):
+            try:
+                cur_len=len(n.inputs())
+                for i in range(cur_len-1,len(wires)-1,-1):n.setInput(i,None)
+                for i,src in enumerate(wires):
+                    if (n.inputs()[i] if i<len(n.inputs()) else None)!=src:
+                        n.setInput(i,src)
+            except hou.ObjectWasDeleted:pass
+        for n in reversed(tuple(dict.fromkeys((*h.network(root).children(),*h.managed_nodes(root))))):
             if n not in records:
                 try:n.destroy()
                 except hou.ObjectWasDeleted:pass
-        for n,(name,pos,_,data,state,parms) in records.items():
-            n.setName(name,unique_name=True);n.setPosition(pos)
-            if n in comments:n.setComment(comments[n])
-            current=dict(n.userDataDict()) if hasattr(n,'userDataDict') else dict(n.data)
-            for key in current:
-                if key not in data:n.destroyUserData(key)
-            for key,value in data.items():n.setUserData(key,value)
-            if state is not None:n.bypass(state)
-            for parm,keys,value,is_str in parms:
-                if keys:
-                    if tuple(parm.keyframes())!=tuple(keys):
-                        parm.deleteAllKeyframes();parm.setKeyframes(keys)
-                else:
-                    cur=parm.unexpandedString() if (is_str and hasattr(parm,'unexpandedString')) else parm.eval()
-                    cur_keys=parm.keyframes() if hasattr(parm,'keyframes') else ()
-                    if cur_keys or cur!=value:
-                        if cur_keys:parm.deleteAllKeyframes()
-                        parm.set(value,follow_parm_reference=False)
+        prev_pipe_busy=pipeline._busy
+        pipeline._busy=True
+        try:
+            for n,(name,pos,_,data,state,parms) in records.items():
+                try:
+                    n.setName(name,unique_name=True);n.setPosition(pos)
+                    if n in comments:n.setComment(comments[n])
+                    current=dict(n.userDataDict()) if hasattr(n,'userDataDict') else dict(n.data)
+                    for key in current:
+                        if key not in data:n.destroyUserData(key)
+                    for key,value in data.items():n.setUserData(key,value)
+                    if state is not None:n.bypass(state)
+                    for parm,keys,value,is_str in parms:
+                        if keys:
+                            if tuple(parm.keyframes())!=tuple(keys):
+                                parm.deleteAllKeyframes();parm.setKeyframes(keys)
+                        else:
+                            cur=parm.unexpandedString() if (is_str and hasattr(parm,'unexpandedString')) else parm.eval()
+                            cur_keys=parm.keyframes() if hasattr(parm,'keyframes') else ()
+                            if cur_keys or cur!=value:
+                                if cur_keys:parm.deleteAllKeyframes()
+                                try:parm.set(value,follow_parm_reference=False)
+                                except TypeError:parm.set(value)
+                except hou.ObjectWasDeleted:pass
+        finally:
+            pipeline._busy=prev_pipe_busy
         h._node_cache.clear()
         raise
 
@@ -154,7 +179,13 @@ def migrate_shot(root,shot,warnings):
         rs_parm=crypto.parm('rendersettings')
         rp_parm=crypto.parm('renderproductpath')
         rpm_parm=crypto.parm('renderproductmode')
-        rpm_ok=(rpm_parm is not None and (rpm_parm.evalAsString().casefold() in ('create','new','createproduct','1') or rpm_parm.evalAsInt()==1))
+        rpm_ok=False
+        if rpm_parm is not None:
+            if rpm_parm.evalAsString().casefold() in ('create','new','createproduct','1'):
+                rpm_ok=True
+            elif not _is_string_parm(rpm_parm):
+                try:rpm_ok=(rpm_parm.evalAsInt()==1)
+                except (getattr(hou,'OperationFailed',RuntimeError),TypeError,ValueError):rpm_ok=False
         correct=(rs_parm is not None and rs_parm.evalAsString()==rp.settings_path(shot) and
                  rp_parm is not None and rp_parm.evalAsString()==expected and rpm_ok)
         if not correct:
@@ -188,10 +219,8 @@ def validate_stage(root,shot):
     from pxr import UsdRender,Sdf
     output=h.tagged(root,'settings:'+shot.id)
     project=h.load(root);previous=hou.contextOption(project.option)
-    mode=hou.updateModeSetting()
     prev_busy=h._busy;h._busy=True
     try:
-        hou.setUpdateMode(hou.updateMode.AutoUpdate)
         hou.setContextOption(project.option,shot.id)
         output.cook(force=True)
         stage=output.stage(use_last_cook_context_options=False)
@@ -200,7 +229,6 @@ def validate_stage(root,shot):
         if previous is None:
             if project.option in hou.contextOptionNames():hou.removeContextOption(project.option)
         else:hou.setContextOption(project.option,previous)
-        hou.setUpdateMode(mode)
     if stage is None or output.errors():raise ValueError(shot.name+': composed stage failed: '+str(output.errors()))
     settings=UsdRender.Settings.Get(stage,rp.settings_path(shot))
     if not settings:raise ValueError(shot.name+': missing composed Render Settings.')
@@ -213,6 +241,7 @@ def validate_stage(root,shot):
 
 
 @h.construction
+@h.role_scoped
 def update(root):
     from . import batch,animation,sections
     from .settings_houdini import adopt

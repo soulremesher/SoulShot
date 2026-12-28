@@ -88,6 +88,9 @@ def machine_config_path():
     return Path.home() / '.soulshot_farm.json'
 
 
+_SESSION_LOCAL_VARS = frozenset({'HIP', 'HIPFILE', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'HFS', 'HH', 'HOUDINI_TEMP_DIR'})
+
+
 def load_machine_config():
     result = dict(MACHINE_DEFAULTS)
     path = machine_config_path()
@@ -99,8 +102,8 @@ def load_machine_config():
             for key in MACHINE_DEFAULTS:
                 if key in data and isinstance(data[key], str):
                     result[key] = data[key].strip()
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f'SoulShot warning: ignoring unreadable farm config {path}: {exc}')
     return result
 
 
@@ -123,52 +126,96 @@ def portable_path(path_value):
     if text.startswith('$'):
         return text
     try:
-        return paths.automatic_alias(text)
+        roots = paths.variable_roots(exclude=_SESSION_LOCAL_VARS)
+        return paths.automatic_alias(text, roots=roots)
     except Exception:
         return text
 
 
 def is_portable_or_shared(path_str):
     text = (path_str or '').strip().replace('\\', '/')
-    return bool(text) and (text.startswith('$') or text.startswith('//'))
+    if not text:
+        return False
+    if text.startswith('//'):
+        return True
+    if text.startswith('$'):
+        var = text[1:].split('/', 1)[0].strip('{}').upper()
+        return bool(var) and var not in _SESSION_LOCAL_VARS
+    return False
 
 
 def preflight_common(root, project, shot_ids, mode, farm_cfg, machine_cfg, snapshot_candidate=''):
     issues = []
-    if snapshot_candidate and not is_portable_or_shared(snapshot_candidate):
+    resolved_snap = snapshot_candidate
+    if not resolved_snap:
+        snap_dir = (farm_cfg.get('snapshot_dir') or '').strip()
+        if snap_dir:
+            resolved_snap = snap_dir
+        else:
+            hip_path = getattr(getattr(hou, 'hipFile', None), 'path', lambda: '')() or ''
+            resolved_snap = portable_path(hip_path) if hip_path else ''
+    elif resolved_snap == '$HIP':
+        hip_path = getattr(getattr(hou, 'hipFile', None), 'path', lambda: '')() or ''
+        if hip_path:
+            resolved_snap = portable_path(hip_path)
+    if resolved_snap and not is_portable_or_shared(resolved_snap):
         issues.append(PreflightIssue(
             'warning',
-            f'Job snapshot "{snapshot_candidate}" is not under a $VAR alias or UNC path. '
+            f'Job snapshot "{resolved_snap}" is not under a shared $VAR alias or UNC path. '
             'Remote PCs may not find it unless they share the exact same drive letter.'
         ))
     out_root = resolve_shot_settings(project)['output_root']
     if not is_portable_or_shared(out_root):
         issues.append(PreflightIssue(
             'warning',
-            f'Output folder "{out_root}" is not a $VAR alias or UNC path. '
+            f'Output folder "{out_root}" is not a shared $VAR alias or UNC path. '
             'Use a shared variable (e.g. $GDRIVE/renders) so every PC writes to its own mapped location.'
         ))
     selected = set(shot_ids) if shot_ids is not None else {s.id for s in project.shots}
     char_by_id = {c.id: c for c in project.characters}
     warned_chars = set()
+    warned_rigs = set()
+    xpu_warned = False
+    snap_dir_cfg = (farm_cfg.get('snapshot_dir') or '').strip()
+    hip_relative_seen = '$HIP' in out_root.upper()
     for shot in project.shots:
         if shot.id not in selected:
             continue
+        shot_out = resolve_shot_settings(project, shot)['output_root']
+        if shot_out != out_root and not is_portable_or_shared(shot_out):
+            issues.append(PreflightIssue(
+                'warning',
+                f'{shot.name}: output folder "{shot_out}" is not a shared $VAR alias or UNC path.'
+            ))
+        if '$HIP' in shot_out.upper():
+            hip_relative_seen = True
         for cid in shot.characters:
             char = char_by_id.get(cid)
             if char and cid not in warned_chars and not is_portable_or_shared(char.path):
                 warned_chars.add(cid)
                 issues.append(PreflightIssue(
                     'warning',
-                    f'Character "{char.name}" USD path "{char.path}" is not a $VAR alias or UNC path.'
+                    f'Character "{char.name}" USD path "{char.path}" is not a shared $VAR alias or UNC path.'
                 ))
-        if resolve_shot_settings(project, shot)['karma']['engine'] == 'xpu' and farm_cfg['concurrent_tasks'] > 1:
+            if char and char.rig_path and cid not in warned_rigs and not is_portable_or_shared(char.rig_path):
+                warned_rigs.add(cid)
+                issues.append(PreflightIssue(
+                    'warning',
+                    f'Character "{char.name}" rig path "{char.rig_path}" is not a shared $VAR alias or UNC path.'
+                ))
+        if not xpu_warned and resolve_shot_settings(project, shot)['karma']['engine'] == 'xpu' and farm_cfg['concurrent_tasks'] > 1:
+            xpu_warned = True
             issues.append(PreflightIssue(
                 'warning',
                 f'{shot.name}: Karma XPU with concurrent_tasks={farm_cfg["concurrent_tasks"]} may cause GPU VRAM OOM. '
                 'Recommended: Concurrent Tasks = 1.'
             ))
-            break
+    if snap_dir_cfg and hip_relative_seen:
+        issues.append(PreflightIssue(
+            'warning',
+            'Snapshot folder is set separately from $HIP while $HIP-relative outputs are used. '
+            'Workers will resolve $HIP to the snapshot folder instead of the scene folder.'
+        ))
     return issues
 
 

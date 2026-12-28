@@ -6,7 +6,10 @@ import shutil
 import subprocess
 import struct
 import tempfile
+import time
 from pathlib import Path
+
+_ENCODER_CACHE = {}
 
 
 def write_json(path, data):
@@ -17,7 +20,14 @@ def write_json(path, data):
     try:
         with os.fdopen(fd,'w',encoding='utf-8') as handle:
             handle.write(json.dumps(data,indent=2,ensure_ascii=False))
-        os.replace(temp,path)
+        for attempt in range(5):
+            try:
+                os.replace(temp,path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
     except BaseException:
         try:
             if temp.exists():temp.unlink()
@@ -49,7 +59,14 @@ def reserve(directory, project, shots, ffmpeg, frame_stem=None):
 
 
 def load(path):
-    return json.loads(Path(path).read_text(encoding='utf-8'))
+    target = Path(path)
+    for attempt in range(5):
+        try:
+            return json.loads(target.read_text(encoding='utf-8'))
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.05 * (attempt + 1))
 
 
 def mark(path,status,**extra):
@@ -73,25 +90,34 @@ def find_ffmpeg(hfs=''):
 
 
 def encoder(ffmpeg):
+    cached = _ENCODER_CACHE.get(str(ffmpeg))
+    if cached is not None:
+        return cached
     result=subprocess.run([ffmpeg,'-hide_banner','-encoders'],capture_output=True,text=True,
                           encoding='utf-8',errors='replace',
                           timeout=20,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     if result.returncode:
         raise RuntimeError('FFmpeg failed while querying encoders (exit '+str(result.returncode)+').')
     for name in ('libx264','libopenh264'):
-        if re.search(r'^\s*V\S*\s+'+name+r'\b',result.stdout,re.M):return name
+        if re.search(r'^\s*V\S*\s+'+name+r'\b',result.stdout,re.M):
+            _ENCODER_CACHE[str(ffmpeg)] = name
+            return name
     raise ValueError('FFmpeg has no supported H.264 encoder (libx264 or libopenh264).')
 
 
 def concat_manifest(path,frames,fps):
     if fps is None or fps<=0:raise ValueError('Preview FPS must be positive.')
     lines=['ffconcat version 1.0']
+    last_value=None
     for frame in frames:
         value=frame.resolve().as_posix()
         if any(c in value for c in '\n\r'):raise ValueError('Preview paths cannot contain newlines.')
         value=value.replace("'", "'\\''")
+        last_value=value
         lines += ["file '"+value+"'",'option framerate '+str(fps),
                   'option pattern_type none','duration '+format(1.0/fps,'.15g')]
+    if last_value is not None:
+        lines.append("file '"+last_value+"'")
     Path(path).write_text('\n'.join(lines)+'\n',encoding='utf-8')
 
 
@@ -106,10 +132,10 @@ def normalized_frames(frames,folder,width,height):
         dimensions.append(struct.unpack('>II',header[16:24]))
     if len(set(dimensions))<=1:
         return list(frames)
+    from PySide6 import QtGui,QtCore
     result=[]
     for index,(path,size) in enumerate(zip(frames,dimensions)):
         if size==(width,height):result.append(path);continue
-        from PySide6 import QtGui,QtCore
         image=QtGui.QImage(str(path))
         if image.isNull():raise ValueError('Cannot decode preview image: '+str(path))
         scaled=image.scaled(width,height,QtCore.Qt.AspectRatioMode.KeepAspectRatio,QtCore.Qt.TransformationMode.SmoothTransformation)
@@ -131,14 +157,18 @@ def cleanup_frames(manifest,data):
     output=Path(data['output']).resolve()
     if output.parent!=version or not output.is_file() or not output.stat().st_size:
         raise ValueError('Refusing preview cleanup without a published video in this version.')
-    candidates=ordered_frames(data)+[version/'assembly'/f'{i:08d}.png' for i in range(len(ordered_frames(data)))]
+    base_frames=ordered_frames(data)
+    candidates=base_frames+[version/'assembly'/f'{i:08d}.png' for i in range(len(base_frames))]
     roots=[version/'frames',version/'assembly']
+    resolved_roots=[]
     for folder in roots:
-        if folder.is_symlink() or folder.resolve().parent!=version:
+        rf=folder.resolve()
+        if folder.is_symlink() or rf.parent!=version:
             raise ValueError('Refusing cleanup outside the preview version: '+str(folder))
+        resolved_roots.append(rf)
     for path in candidates:
         resolved=path.resolve()
-        if not any(resolved.is_relative_to(folder.resolve()) for folder in roots):
+        if not any(resolved.is_relative_to(rf) for rf in resolved_roots):
             raise ValueError('Preview cleanup path escapes the generated frame folders: '+str(path))
         if path.is_symlink():raise ValueError('Refusing preview cleanup through a symbolic link.')
     for path in candidates:
@@ -179,12 +209,12 @@ def assemble(manifest):
         with log.open('wb') as stderr:
             process=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=stderr,stderr=stderr,
                 creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-            try:result=process.wait()
+            try:result=process.wait(timeout=max(120,len(frames)*5))
             except BaseException:
                 if process.poll() is None:
                     try:process.kill()
                     except OSError:pass
-                    try:process.wait()
+                    try:process.wait(timeout=5)
                     except OSError:pass
                 raise
         if result:raise RuntimeError('FFmpeg failed (exit '+str(result)+'). See '+str(log))
@@ -204,17 +234,25 @@ def assemble(manifest):
                 if output.exists():raise FileExistsError(str(output)) from exc
                 os.replace(temp,output)
         published=True
-    except Exception as exc:
+    except BaseException as exc:
         if not published:
+            try:
+                if temp.exists():temp.unlink()
+            except OSError:pass
             try:
                 current=load(manifest)
                 if current.get('status')!='complete':
-                    mark(manifest,'failed',error=str(exc)+'; FFmpeg log: '+str(log))
+                    mark(manifest,'failed' if isinstance(exc,Exception) else 'cancelled',
+                         error=str(exc)+'; FFmpeg log: '+str(log))
             except Exception:pass
+        if not isinstance(exc,Exception):raise
         raise RuntimeError('Scene preview assembly failed. '+str(exc)+'; '+str(log)) from exc
     mark(manifest,'complete',frame_count=len(frames))
     try:
         cleanup_frames(manifest,data)
+        try:
+            if progress.is_file():progress.unlink()
+        except OSError:pass
         mark(manifest,'complete',frames_removed=True)
     except (OSError,ValueError) as exc:
         try:mark(manifest,'complete',cleanup_warning=str(exc))

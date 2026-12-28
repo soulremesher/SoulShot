@@ -39,6 +39,7 @@ def _run_deadline(cmd_path, args, timeout=10.0):
         text=True,
         timeout=timeout,
         check=False,
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
     )
 
 
@@ -97,10 +98,16 @@ def build_job_files(shot, kind, rop_path, portable_snapshot, batch_name, farm_cf
     if shared:
         info_pairs.append(('EnvironmentKeyValue0', f'SOULSHOT_ROOT={shared}'))
         info_pairs.append(('EnvironmentKeyValue1', f'PYTHONPATH={shared}/python3.13libs'))
+    try:
+        import hou
+        ver = hou.applicationVersion()
+        hou_ver = f'{ver[0]}.{ver[1]}' if ver and len(ver) >= 2 else '22.0'
+    except Exception:
+        hou_ver = '22.0'
     plugin_pairs = [
         ('SceneFile', portable_snapshot),
         ('OutputDriver', rop_path),
-        ('Version', '22.0'),
+        ('Version', hou_ver),
         ('IgnoreInputs', 'True'),
     ]
     return info_pairs, plugin_pairs
@@ -131,45 +138,57 @@ class DeadlineBackend(farm.RenderBackend):
 
         with tempfile.TemporaryDirectory(prefix='soulshot_deadline_') as tmpdir:
             tmp = Path(tmpdir)
-            for shot in shots:
-                entry = {'shot': shot.name, 'shot_id': shot.id}
-                render_id = ''
-                if shot.render_enabled:
-                    rop = h.tagged(root, 'render:' + shot.id)
-                    info_pairs, plugin_pairs = build_job_files(
-                        shot, 'render', rop.path(), portable_snapshot, batch_name, farm_cfg, machine_cfg,
-                    )
-                    info_path = tmp / f'{shot.key}_render.info'
-                    job_path = tmp / f'{shot.key}_render.job'
-                    _write_kv_file(info_path, info_pairs)
-                    _write_kv_file(job_path, plugin_pairs)
-                    res = _run_deadline(exe, [str(info_path), str(job_path)], timeout=15.0)
-                    if res.returncode != 0:
-                        raise RuntimeError((res.stderr or res.stdout).strip() or 'Deadline submission failed.')
-                    m = _JOB_ID_RE.search(res.stdout)
-                    render_id = m.group(1) if m else ''
-                    if render_id:
+            submitted_ids = []
+            try:
+                for shot in shots:
+                    entry = {'shot': shot.name, 'shot_id': shot.id}
+                    render_id = ''
+                    if shot.render_enabled and mode in ('both', 'render'):
+                        rop = h.tagged(root, 'render:' + shot.id)
+                        info_pairs, plugin_pairs = build_job_files(
+                            shot, 'render', rop.path(), portable_snapshot, batch_name, farm_cfg, machine_cfg,
+                        )
+                        info_path = tmp / f'{shot.key}_render.info'
+                        job_path = tmp / f'{shot.key}_render.job'
+                        _write_kv_file(info_path, info_pairs)
+                        _write_kv_file(job_path, plugin_pairs)
+                        res = _run_deadline(exe, [str(info_path), str(job_path)], timeout=15.0)
+                        if res.returncode != 0:
+                            raise RuntimeError((res.stderr or res.stdout).strip() or 'Deadline submission failed.')
+                        m = _JOB_ID_RE.search(res.stdout)
+                        if not m:
+                            raise RuntimeError(f'Deadline did not return a JobID for {shot.name} render.')
+                        render_id = m.group(1)
                         entry['render_job_id'] = render_id
+                        submitted_ids.append(render_id)
 
-                if shot.comp_enabled and not farm_cfg['skip_comp_on_farm']:
-                    comp_rop = h.tagged(root, 'comp_output:' + shot.id)
-                    info_pairs, plugin_pairs = build_job_files(
-                        shot, 'comp', comp_rop.path(), portable_snapshot, batch_name, farm_cfg, machine_cfg,
-                        dependency_id=render_id,
-                    )
-                    info_path = tmp / f'{shot.key}_comp.info'
-                    job_path = tmp / f'{shot.key}_comp.job'
-                    _write_kv_file(info_path, info_pairs)
-                    _write_kv_file(job_path, plugin_pairs)
-                    res = _run_deadline(exe, [str(info_path), str(job_path)], timeout=15.0)
-                    if res.returncode != 0:
-                        raise RuntimeError((res.stderr or res.stdout).strip() or 'Deadline comp submission failed.')
-                    m = _JOB_ID_RE.search(res.stdout)
-                    if m:
-                        entry['comp_job_id'] = m.group(1)
+                    if shot.comp_enabled and mode in ('both', 'comp') and not farm_cfg['skip_comp_on_farm']:
+                        comp_rop = h.tagged(root, 'comp_output:' + shot.id)
+                        info_pairs, plugin_pairs = build_job_files(
+                            shot, 'comp', comp_rop.path(), portable_snapshot, batch_name, farm_cfg, machine_cfg,
+                            dependency_id=render_id,
+                        )
+                        info_path = tmp / f'{shot.key}_comp.info'
+                        job_path = tmp / f'{shot.key}_comp.job'
+                        _write_kv_file(info_path, info_pairs)
+                        _write_kv_file(job_path, plugin_pairs)
+                        res = _run_deadline(exe, [str(info_path), str(job_path)], timeout=15.0)
+                        if res.returncode != 0:
+                            raise RuntimeError((res.stderr or res.stdout).strip() or 'Deadline comp submission failed.')
+                        m = _JOB_ID_RE.search(res.stdout)
+                        if m:
+                            entry['comp_job_id'] = m.group(1)
+                            submitted_ids.append(m.group(1))
 
-                if len(entry) > 2:
-                    jobs.append(entry)
+                    if len(entry) > 2:
+                        jobs.append(entry)
+            except Exception:
+                if submitted_ids:
+                    try:
+                        _run_deadline(exe, ['-SuspendJob', ','.join(submitted_ids)], timeout=8.0)
+                    except Exception:
+                        pass
+                raise
 
         if not jobs:
             raise ValueError('No enabled shots to submit to Deadline.')
@@ -193,25 +212,31 @@ class DeadlineBackend(farm.RenderBackend):
         try:
             res = _run_deadline(exe, ['-GetJobDetails', ','.join(job_ids)], timeout=5.0)
             if res.returncode != 0:
-                return f'Deadline status error: {(res.stderr or res.stdout).strip()}', False
-            states = [line.split(':', 1)[1].strip().lower() for line in res.stdout.splitlines() if line.lower().startswith('status:')]
+                return f'Deadline status error (retrying): {(res.stderr or res.stdout).strip()}', True
+            states = [line.strip().split(':', 1)[1].strip().lower() for line in res.stdout.splitlines() if line.strip().lower().startswith('status:')]
             running = sum(1 for s in states if s in ('active', 'rendering'))
             waiting = sum(1 for s in states if s in ('queued', 'pending'))
+            suspended = sum(1 for s in states if s in ('suspended',))
             done = sum(1 for s in states if s in ('completed',))
             failed = sum(1 for s in states if s in ('failed',))
             active = (running + waiting) > 0
-            overall = 'running' if active else ('failed' if failed else 'finished')
+            overall = 'running' if active else ('failed' if failed else 'suspended' if suspended else 'finished')
             text = f'Deadline {overall}: {running} active, {waiting} queued, {done} completed'
+            if suspended:
+                text += f', {suspended} suspended'
             if failed:
                 text += f', {failed} failed'
             return text, active
         except Exception as exc:
-            return f'Deadline status unavailable: {exc}', False
+            return f'Deadline status unavailable (retrying): {exc}', True
 
     def cancel(self, receipt, machine_cfg):
         job_ids = [jid for j in receipt.jobs for jid in (j.get('render_job_id'), j.get('comp_job_id')) if jid]
         if not job_ids:
             return
         exe = find_deadline_command(machine_cfg.get('deadline_command', ''))
-        if exe:
-            _run_deadline(exe, ['-FailJob', ','.join(job_ids)], timeout=8.0)
+        if not exe:
+            raise RuntimeError('deadlinecommand executable not found; cannot cancel Deadline job.')
+        res = _run_deadline(exe, ['-SuspendJob', ','.join(job_ids)], timeout=8.0)
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout).strip() or f'Deadline cancel failed (exit {res.returncode}).')

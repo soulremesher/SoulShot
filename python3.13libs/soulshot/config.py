@@ -50,9 +50,14 @@ def read(path):
     if not isinstance(data, dict) or data.get('format') != FORMAT or data.get('version') != 1:
         raise ValueError('Unsupported Soul Shot config format or version.')
     if data.get('kind') == 'project':
-        return Project.loads(json.dumps(data['project']))
+        if not isinstance(data.get('project'), dict):
+            raise ValueError('Config is missing project data.')
+        return Project.from_dict(data['project'])
     if data.get('kind') == 'shots' and isinstance(data.get('shots'), list):
-        shots = [Shot(**s) for s in data['shots']]
+        try:
+            shots = [Shot(**s) for s in data['shots']]
+        except TypeError as exc:
+            raise ValueError(f'Malformed shots config: {exc}') from exc
         for shot in shots:
             shot.validate()
         return shots
@@ -70,7 +75,8 @@ def import_copies(project, shots):
         while name.casefold() in names or slug(name).casefold() in keys:
             name = original.name + f'_import{index}'
             index += 1
-        shot = replace(copy.deepcopy(original), id=identifier(), name=name, key=slug(name))
+        shot = replace(copy.deepcopy(original), id=identifier(), name=name, key=slug(name),
+                       characters=[], inherit={}, obj_camera='')
         names.add(name.casefold())
         keys.add(shot.key.casefold())
         result.append(shot)

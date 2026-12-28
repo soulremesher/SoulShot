@@ -4,7 +4,7 @@ import hou
 from . import houdini as h
 from . import graph
 from .sections import configure_starter
-from .pipeline import color as section_color
+from .theme import frame_color as section_color
 
 SECTIONS = (
     ('layout','BASE LAYOUT',section_color('layout'),(('reference','REFERENCE'),)),
@@ -100,13 +100,16 @@ def organize(root,center,snapshot=None):
         for node,(dx,dy) in positions.items(): graph._move(node, center+dx, top+dy)
         graph._move(end, center, bottom);end.setColor(hou.Color((0,0,0)))
         h.box(root,'box_base_'+section,title,color,list(nodes))
-        frames.append(h.network(root).findNetworkBox(root.name()+'__box_base_'+section))
+        frame=h.network(root).findNetworkBox(root.name()+'__box_base_'+section)
+        if frame is not None: frames.append(frame)
         bottom=top+4
     # Uniform widths centered on the Base, while keeping branch offsets intact.
     if frames:
         axis=center+.5
         width=max(10,2*max(max(axis-frame.position()[0],frame.position()[0]+frame.size()[0]-axis) for frame in frames))
         for frame in frames:
+            if abs(frame.size()[0]-width)<0.01 and abs(frame.position()[0]-(center+.5-width/2))<0.01:
+                continue
             items=[(n,hou.Vector2(tuple(n.position()))) for n in frame.items()]
             frame.setAutoFit(False)
             for node,_ in items: frame.removeItem(node)

@@ -1,9 +1,67 @@
 """Compact, palette-driven styling and live theme binding for all SoulShot UI."""
 import html
+import tempfile
+from pathlib import Path
 from contextlib import contextmanager
 import weakref
 from PySide6 import QtCore, QtGui, QtWidgets
 from . import theme
+
+_ICON_CACHE = {}
+
+
+def _qss_icon(kind, color):
+    """Render a crisp 2x antialiased vector icon to a cached temp PNG for QSS url(...)."""
+    key = (kind, color.rgba())
+    cached = _ICON_CACHE.get(key)
+    if cached and Path(cached).exists():
+        return cached
+    icon_dir = Path(tempfile.gettempdir()) / 'soulshot_ui_icons'
+    icon_dir.mkdir(parents=True, exist_ok=True)
+    path = icon_dir / f'{kind}_{color.name()[1:]}_{color.alpha():02x}.png'
+    if not path.exists():
+        size = 24
+        image = QtGui.QImage(size, size, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(QtCore.Qt.GlobalColor.transparent)
+        painter = QtGui.QPainter(image)
+        try:
+            painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+            if kind == 'check':
+                pen = QtGui.QPen(color, 3.2)
+                pen.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(QtCore.Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+                p = QtGui.QPainterPath(QtCore.QPointF(5.5, 12.5))
+                p.lineTo(10.0, 17.0)
+                p.lineTo(18.5, 7.0)
+                painter.drawPath(p)
+            elif kind in ('spin_up', 'combo_up'):
+                pen = QtGui.QPen(color, 2.6 if kind == 'spin_up' else 2.4)
+                pen.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(QtCore.Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+                p = QtGui.QPainterPath(QtCore.QPointF(6.5, 15.0))
+                p.lineTo(12.0, 9.5)
+                p.lineTo(17.5, 15.0)
+                painter.drawPath(p)
+            elif kind in ('spin_down', 'combo_down'):
+                pen = QtGui.QPen(color, 2.6 if kind == 'spin_down' else 2.4)
+                pen.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(QtCore.Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+                p = QtGui.QPainterPath(QtCore.QPointF(6.5, 9.5))
+                p.lineTo(12.0, 15.0)
+                p.lineTo(17.5, 9.5)
+                painter.drawPath(p)
+        finally:
+            painter.end()
+        image.save(str(path), 'PNG')
+    posix = path.as_posix()
+    _ICON_CACHE[key] = posix
+    return posix
 
 
 def scaled_font(font,factor):
@@ -50,6 +108,19 @@ def readable(background, preferred, minimum=4.5):
         best=QtGui.QColor.fromRgbF(*theme.contrast_text(
             (background.redF(),background.greenF(),background.blueF())))
     return best
+
+def _chromatic_readable(background, preferred, minimum=4.5):
+    if _contrast_ratio(background, preferred) >= minimum:
+        return preferred
+    h, s, v, a = preferred.getHsvF()
+    if h >= 0 and s >= 0.15:
+        sat = min(1.0, max(s, 0.72))
+        candidates = (0.78, 0.68, 0.58, 0.48, 0.38, 0.28) if background.lightnessF() > 0.5 else (0.76, 0.85, 0.93, 0.99)
+        for val in candidates:
+            cand = QtGui.QColor.fromHsvF(h, sat, val, a)
+            if _contrast_ratio(background, cand) >= minimum:
+                return cand
+    return readable(background, preferred, minimum)
 
 def _rgba(c):
     if c.alpha() < 255:
@@ -162,7 +233,10 @@ def _host_colors(widget):
     values['surface']=surface_panel
     values['hover']=surface_hover
     values['border']=border_subtle
-    values['danger']=QtGui.QColor.fromRgbF(*theme.color('comp'))
+    danger_c=QtGui.QColor.fromRgbF(*theme.color('comp'))
+    if danger_c.saturationF() < 0.15:
+        danger_c=QtGui.QColor(196,48,48) if is_light else QtGui.QColor(224,92,92)
+    values['danger']=danger_c
     return values
 
 def colors(widget):
@@ -180,11 +254,25 @@ def stylesheet(widget,c):
     p=lambda n:max(1,round(n*unit))
     r_sm,r_md,r_lg,r_btn,r_compact=p(5),p(8),p(10),p(10),p(9)
     v={k:_rgba(q) for k,q in c.items()}
-    v['primary_text']=readable(c['accent'],c['selected_text']).name()
+    primary_ink=readable(c['accent'],c['selected_text'])
+    danger_ink=_chromatic_readable(c['window'],c['danger'])
+    v['primary_text']=primary_ink.name()
     v['primary_hover']=mix(c['accent'],c['text'],.12).name()
     v['primary_pressed']=mix(c['accent'],c['window'],.18).name()
-    v['danger_text']=readable(c['window'],c['danger']).name()
+    v['danger_text']=danger_ink.name()
+    v['danger_border']=_rgba(QtGui.QColor(danger_ink.red(),danger_ink.green(),danger_ink.blue(),115))
     v['danger_hover']=mix(c['button'],c['danger'],.16).name()
+    check_icon=_qss_icon('check',primary_ink)
+    check_disabled_icon=_qss_icon('check',c['disabled'])
+    spin_up_icon=_qss_icon('spin_up',c['muted'])
+    spin_down_icon=_qss_icon('spin_down',c['muted'])
+    spin_up_hover=_qss_icon('spin_up',c['text'])
+    spin_down_hover=_qss_icon('spin_down',c['text'])
+    spin_up_disabled=_qss_icon('spin_up',c['disabled'])
+    spin_down_disabled=_qss_icon('spin_down',c['disabled'])
+    combo_down_icon=_qss_icon('combo_down',c['muted'])
+    combo_down_hover=_qss_icon('combo_down',c['text'])
+    combo_down_disabled=_qss_icon('combo_down',c['disabled'])
     r_vp=max(1,r_md-1)
     return f'''
     QWidget[soulshotRoot="true"] {{ background-color: {v['window']}; color: {v['text']}; }}
@@ -209,15 +297,15 @@ def stylesheet(widget,c):
     QTabBar::tab:hover:!selected {{ color: {v['text']}; background: {v['surface_elevated']};
         border: 1px solid {v['border_subtle']}; border-radius: {r_btn}px; }}
     QGroupBox {{ background-color: {v['surface_panel']}; border: 1px solid {v['border_subtle']};
-        border-radius: {r_lg}px; margin-top: {p(12)}px; padding: {p(14)}px {p(10)}px {p(10)}px {p(10)}px; }}
-    QGroupBox::title {{ subcontrol-origin: margin; left: {p(14)}px;
-        padding: 0 {p(6)}px; color: {v['muted']}; font-weight: 600; }}
+        border-radius: {r_lg}px; margin-top: {p(10)}px; padding: {p(12)}px {p(10)}px {p(10)}px {p(10)}px; }}
+    QGroupBox::title {{ subcontrol-origin: margin; subcontrol-position: top left; left: {p(12)}px; top: -{p(1)}px;
+        background-color: {v['window']}; padding: 0 {p(6)}px; color: {v['muted']}; font-weight: 600; }}
     QWidget[soulshotSection="true"] {{ border: 1px solid {v['border_subtle']};
         border-radius: {r_lg}px; background-color: {v['surface_panel']}; }}
     QPushButton {{ padding: {p(5)}px {p(14)}px;
         border: 1px solid {v['border_subtle']}; border-radius: {r_btn}px;
         background-color: {v['surface_elevated']}; color: {v['button_text']}; }}
-    QToolButton#soulshotEdit {{ padding: {p(3)}px {p(12)}px;
+    QToolButton#soulshotEdit {{ padding: 0px {p(10)}px;
         border: 1px solid {v['border_subtle']}; border-radius: {r_btn}px;
         background-color: {v['surface_elevated']}; color: {v['button_text']}; }}
     QPushButton[soulshotButton="compact"] {{ padding: 0px;
@@ -239,7 +327,8 @@ def stylesheet(widget,c):
         border-color: {v['border_strong']}; color: {v['text']}; }}
     QPushButton[soulshotAction="contrast"]:disabled {{ background-color: {v['surface_canvas']};
         color: {v['disabled']}; border-color: {v['border_subtle']}; }}
-    QPushButton[soulshotAction="danger"] {{ color: {v['danger_text']}; border-radius: {r_btn}px; }}
+    QPushButton[soulshotAction="danger"] {{ color: {v['danger_text']};
+        border-color: {v['danger_border']}; border-radius: {r_btn}px; }}
     QPushButton[soulshotAction="danger"]:hover {{ background-color: {v['danger_hover']};
         border-color: {v['danger_text']}; }}
     QPushButton[soulshotAction="danger"]:disabled {{ color: {v['disabled']};
@@ -247,9 +336,49 @@ def stylesheet(widget,c):
     QPushButton:disabled, QToolButton:disabled {{
         color: {v['disabled']}; background-color: {v['surface_canvas']}; border-color: {v['border_subtle']}; }}
     QPushButton:focus, QToolButton:focus {{ border-color: {v['accent']}; }}
-    QLineEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox {{ border: 1px solid {v['border_subtle']};
+    QLineEdit, QPlainTextEdit {{ border: 1px solid {v['border_subtle']};
         border-radius: {r_md}px; background-color: {v['surface_canvas']};
         color: {v['field_text']}; padding: {p(5)}px {p(10)}px; min-height: {p(20)}px; }}
+    QSpinBox, QDoubleSpinBox {{ border: 1px solid {v['border_subtle']};
+        border-radius: {r_md}px; background-color: {v['surface_canvas']};
+        color: {v['field_text']}; padding: {p(4)}px {p(24)}px {p(4)}px {p(10)}px; min-height: {p(20)}px; }}
+    QSpinBox::up-button, QDoubleSpinBox::up-button {{ subcontrol-origin: border; subcontrol-position: top right;
+        width: {p(20)}px; border: none; border-left: 1px solid {v['border_subtle']};
+        border-top-right-radius: {r_md}px; background: transparent; }}
+    QSpinBox::down-button, QDoubleSpinBox::down-button {{ subcontrol-origin: border; subcontrol-position: bottom right;
+        width: {p(20)}px; border: none; border-left: 1px solid {v['border_subtle']};
+        border-bottom-right-radius: {r_md}px; background: transparent; }}
+    QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+    QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{ background-color: {v['surface_hover']}; }}
+    QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url("{spin_up_icon}"); width: {p(10)}px; height: {p(10)}px; }}
+    QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url("{spin_down_icon}"); width: {p(10)}px; height: {p(10)}px; }}
+    QSpinBox::up-arrow:hover, QDoubleSpinBox::up-arrow:hover {{ image: url("{spin_up_hover}"); }}
+    QSpinBox::down-arrow:hover, QDoubleSpinBox::down-arrow:hover {{ image: url("{spin_down_hover}"); }}
+    QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled {{ image: url("{spin_up_disabled}"); }}
+    QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled {{ image: url("{spin_down_disabled}"); }}
+    QComboBox {{ border: 1px solid {v['border_subtle']}; border-radius: {r_md}px;
+        background-color: {v['surface_canvas']}; color: {v['field_text']};
+        padding: {p(4)}px {p(24)}px {p(4)}px {p(10)}px; min-height: {p(20)}px; }}
+    QComboBox:hover {{ border-color: {v['border_strong']}; background-color: {v['surface_elevated']}; }}
+    QComboBox:focus {{ border-color: {v['accent']}; }}
+    QComboBox:disabled {{ color: {v['disabled']}; background-color: {v['surface_panel']};
+        border-color: {v['border_subtle']}; }}
+    QComboBox::drop-down {{ subcontrol-origin: border; subcontrol-position: top right;
+        width: {p(22)}px; border: none; border-top-right-radius: {r_md}px; border-bottom-right-radius: {r_md}px;
+        background: transparent; }}
+    QComboBox::down-arrow {{ image: url("{combo_down_icon}"); width: {p(11)}px; height: {p(11)}px; }}
+    QComboBox::down-arrow:hover {{ image: url("{combo_down_hover}"); }}
+    QComboBox::down-arrow:disabled {{ image: url("{combo_down_disabled}"); }}
+    QComboBox QAbstractItemView {{ background-color: {v['surface_panel']}; color: {v['text']};
+        border: 1px solid {v['border_strong']}; border-radius: {r_md}px; padding: {p(3)}px;
+        outline: none; selection-background-color: {v['accent_soft']}; selection-color: {v['text_on_accent_soft']}; }}
+    QMenu {{ background-color: {v['surface_panel']}; color: {v['text']};
+        border: 1px solid {v['border_strong']}; border-radius: {r_md}px; padding: {p(4)}px; }}
+    QMenu::item {{ padding: {p(5)}px {p(18)}px {p(5)}px {p(14)}px; border-radius: {r_sm}px; }}
+    QMenu::item:selected {{ background-color: {v['accent_soft']}; color: {v['text_on_accent_soft']}; }}
+    QMenu::separator {{ height: 1px; background: {v['border_subtle']}; margin: {p(4)}px {p(8)}px; }}
+    QToolTip {{ background-color: {v['surface_panel']}; color: {v['text']};
+        border: 1px solid {v['border_strong']}; border-radius: {r_sm}px; padding: {p(4)}px {p(8)}px; }}
     QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
         border-color: {v['accent']}; }}
     QLineEdit:disabled, QPlainTextEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
@@ -257,10 +386,16 @@ def stylesheet(widget,c):
     QLineEdit:read-only, QPlainTextEdit:read-only {{ background-color: {v['surface_panel']};
         color: {v['muted']}; }}
     QCheckBox {{ spacing: {p(6)}px; color: {v['text']}; background: transparent; }}
+    QCheckBox:disabled {{ color: {v['disabled']}; }}
     QCheckBox::indicator {{ width: {p(14)}px; height: {p(14)}px; border-radius: {p(4)}px;
         border: 1px solid {v['border_strong']}; background-color: {v['surface_canvas']}; }}
     QCheckBox::indicator:hover {{ border-color: {v['accent']}; }}
-    QCheckBox::indicator:checked {{ background-color: {v['accent']}; border-color: {v['accent']}; }}
+    QCheckBox::indicator:checked {{ background-color: {v['accent']}; border-color: {v['accent']};
+        image: url("{check_icon}"); }}
+    QCheckBox::indicator:checked:hover {{ background-color: {v['primary_hover']}; border-color: {v['primary_hover']};
+        image: url("{check_icon}"); }}
+    QCheckBox::indicator:disabled {{ border-color: {v['border_subtle']}; background-color: {v['surface_panel']}; }}
+    QCheckBox::indicator:checked:disabled {{ image: url("{check_disabled_icon}"); }}
     QTreeWidget, QTableWidget, QListWidget {{ border: 1px solid {v['border_subtle']};
         border-radius: {r_md}px; background-color: {v['surface_canvas']};
         alternate-background-color: transparent; color: {v['field_text']};
@@ -272,6 +407,7 @@ def stylesheet(widget,c):
     QTableCornerButton::section {{ background-color: {v['surface_panel']}; border: none; }}
     QTreeWidget::item, QTableWidget::item, QListWidget::item {{
         padding: {p(4)}px {p(6)}px; border-radius: {r_sm}px; color: {v['field_text']}; }}
+    QTreeWidget#soulshotTable::item {{ padding: 0px 4px; border-radius: 0px; }}
     QTreeWidget::item:hover:!selected, QTableWidget::item:hover:!selected, QListWidget::item:hover:!selected {{
         background-color: {v['surface_elevated']}; }}
     QTreeWidget::item:selected, QTableWidget::item:selected, QListWidget::item:selected {{
@@ -308,12 +444,13 @@ class ThemeBinding(QtCore.QObject):
         super().__init__(widget)
         self.debounce=QtCore.QTimer(self);self.debounce.setSingleShot(True)
         self.debounce.timeout.connect(self.refresh)
-        self.timer=QtCore.QTimer(self);self.timer.setInterval(1500)
+        self._poll_enabled=not isinstance(widget,QtWidgets.QDialog)
+        self.timer=QtCore.QTimer(self);self.timer.setInterval(4000)
         self.timer.timeout.connect(self.refresh)
         if not paint_only:widget.setProperty('soulshotRoot',True)
         widget.installEventFilter(self)
         self.applying=False
-        if widget.isVisible():self.timer.start()
+        if self._poll_enabled and widget.isVisible():self.timer.start()
         self.refresh(force=True)
 
     def eventFilter(self,watched,event):
@@ -321,7 +458,8 @@ class ThemeBinding(QtCore.QObject):
         if event.type()==QtCore.QEvent.Type.Hide:
             self.timer.stop();self.debounce.stop()
         elif event.type()==QtCore.QEvent.Type.Show:
-            self.timer.start();self.debounce.start(0)
+            if self._poll_enabled:self.timer.start()
+            self.debounce.start(0)
         elif event.type() in (QtCore.QEvent.Type.ApplicationPaletteChange,
                 QtCore.QEvent.Type.PaletteChange,QtCore.QEvent.Type.StyleChange,
                 QtCore.QEvent.Type.FontChange):
@@ -575,9 +713,12 @@ class MinimalTabBar(QtWidgets.QTabBar):
         self.setUsesScrollButtons(False)
         self.setExpanding(False)
     def tabSizeHint(self,index):
-        base=super().tabSizeHint(index)
-        text_w=self.fontMetrics().horizontalAdvance(self.tabText(index))+16
-        return QtCore.QSize(max(base.width()+8,text_w),max(28,self.fontMetrics().height()+10))
+        bold_font=QtGui.QFont(self.font());bold_font.setBold(True)
+        text_w=QtGui.QFontMetrics(bold_font).horizontalAdvance(self.tabText(index))+22
+        return QtCore.QSize(max(48,text_w),max(30,self.fontMetrics().height()+12))
+    def sizeHint(self):
+        width=sum(self.tabSizeHint(i).width() for i in range(self.count()))+4
+        return QtCore.QSize(width,max(30,self.fontMetrics().height()+12))
     def paintEvent(self,event):
         c=colors(self);painter=QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)

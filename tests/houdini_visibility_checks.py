@@ -1,6 +1,7 @@
 """Optional visibility test. Run ONLY in an empty, disposable saved test HIP."""
 import hou
 from pathlib import Path
+import tempfile
 from pxr import Usd,UsdGeom
 from soulshot import houdini as h
 from soulshot.model import Project,Shot
@@ -10,7 +11,7 @@ from soulshot.model import Character
 root=h.create_project(Project('Visibility','$HIP/render',width=32,height=32))
 first=h.load(root).shots[0]
 second=Shot(name='Shot_02_A');h.add_shot(root,second)
-asset=Path(hou.expandString('$HIP/visibility_char_0165.usda'))
+asset=Path(tempfile.mkdtemp(prefix='soulshot_vis_check_'))/'visibility_char_0165.usda'
 usd=Usd.Stage.CreateNew(str(asset));prim=UsdGeom.Xform.Define(usd,'/Character');usd.SetDefaultPrim(prim.GetPrim());usd.GetRootLayer().Save()
 char=Character('Test',str(asset));characters.upsert(root,char)
 for shot in (first,second):characters.assign(root,shot.id,char.id,True)

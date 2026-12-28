@@ -59,24 +59,41 @@ def latest_version(parent,current):
     except OSError:pass
     return current
 
-def complete(patterns,frames):
-    """Require nonempty regular files for every frame/product; scan each folder once."""
-    if frames[1]<frames[0]:return False
+def missing_frames(patterns,frames):
+    """Return list of frames missing a nonempty regular file; scan each folder once."""
+    if frames[1]<frames[0]:return []
     directories={}
+    missing=[]
     for frame in range(frames[0],frames[1]+1):
+        frame_ok=True
         for pattern in patterns:
             path=Path(expand(pattern,frame))
             if path.parent not in directories:
                 try:
                     with os.scandir(path.parent) as entries:
                         directories[path.parent]={os.path.normcase(entry.name):entry for entry in entries}
-                except OSError:return False
-            entry=directories[path.parent].get(os.path.normcase(path.name))
-            if entry is None:return False
+                except OSError:
+                    directories[path.parent]=None
+            listing=directories[path.parent]
+            if listing is None:
+                frame_ok=False;break
+            entry=listing.get(os.path.normcase(path.name))
+            if entry is None:
+                frame_ok=False;break
             try:
-                if not entry.is_file() or entry.stat().st_size==0:return False
-            except OSError:return False
-    return True
+                if not entry.is_file() or entry.stat().st_size==0:
+                    frame_ok=False;break
+            except OSError:
+                frame_ok=False;break
+        if not frame_ok:
+            missing.append(frame)
+    return missing
+
+
+def complete(patterns,frames):
+    """Require nonempty regular files for every frame/product; scan each folder once."""
+    if frames[1]<frames[0]:return False
+    return not missing_frames(patterns,frames)
 
 def literal(parm):
     if getattr(parm,'keyframes',lambda:())():
@@ -154,7 +171,14 @@ def plan(root,ids):
         patterns=[version_path(beauty,current)]
         crypto=optional(root,'crypto:'+shot.id)
         crypto_parm=None;crypto_raw=None
+        crypto_active=False
         if crypto is not None and not prior_bypass(crypto):
+            p_parm=crypto.parm('doprimcrypto');m_parm=crypto.parm('domtlcrypto')
+            if ((p_parm is None or p_parm.eval() is None) and (m_parm is None or m_parm.eval() is None)):
+                crypto_active=True
+            else:
+                crypto_active=bool((p_parm is not None and p_parm.evalAsInt()) or (m_parm is not None and m_parm.evalAsInt()))
+        if crypto_active:
             crypto_parm=h.parameter(crypto,('cryptopicture',));crypto_raw=rp.raw(crypto_parm)
             if crypto_raw==rp.CRYPTO_EXPRESSION:
                 patterns.append(rp.crypto_picture(patterns[0]))
@@ -168,25 +192,37 @@ def plan(root,ids):
         check_range=(min(full[0],rr[0]),max(full[1],rr[1]))
         number=current+1 if complete(patterns,check_range) else current
         new=version_path(beauty,number)
-        result.parameters.append((picture,beauty,new))
+        if beauty!=new:
+            result.parameters.append((picture,beauty,new))
+            result.changed=True
         if managed_beauty:
-            fields=json.loads(native.userData(rp.FIELDS) or '{}');fields['picture']=new
-            result.metadata.append((native,rp.FIELDS,native.userData(rp.FIELDS),json.dumps(fields)))
+            old_fields_raw=native.userData(rp.FIELDS)
+            fields=json.loads(old_fields_raw or '{}')
+            if fields.get('picture')!=new:
+                fields['picture']=new
+                result.metadata.append((native,rp.FIELDS,old_fields_raw,json.dumps(fields)))
+                result.changed=True
         if crypto_parm is not None and crypto_raw!=rp.CRYPTO_EXPRESSION:
-            result.parameters.append((crypto_parm,crypto_raw,version_path(crypto_raw,number)))
+            new_crypto=version_path(crypto_raw,number)
+            if crypto_raw!=new_crypto:
+                result.parameters.append((crypto_parm,crypto_raw,new_crypto))
+                result.changed=True
         # Managed comp outputs follow their source render version. Artist-custom
         # comp paths stay untouched; its input reference follows beauty directly.
         output=optional(root,'comp_output:'+shot.id)
         if output is not None:
-            comp=h.parameter(output,('picture','filename','outputfile'),('Output Picture','Output File','File Name'))
+            comp=h.parameter(output,('picture','filename','outputfile','copoutput'),('Output Picture','Output File','File Name'))
             old_comp=rp.raw(comp)
-            if old_comp==project.output(shot,'comp'):
+            if old_comp==project.output(shot,'comp') and shot.comp_version!=number:
                 shot.comp_version=number
                 new_comp=project.output(shot,'comp')
                 result.parameters.append((comp,old_comp,new_comp))
-                fields=json.loads(output.userData(rp.FIELDS) or '{}');fields[comp.name()]=new_comp
-                result.metadata.append((output,rp.FIELDS,output.userData(rp.FIELDS),json.dumps(fields)))
-        shot.render_version=number
-        result.changed=True
+                old_comp_fields=output.userData(rp.FIELDS)
+                fields=json.loads(old_comp_fields or '{}');fields[comp.name()]=new_comp
+                result.metadata.append((output,rp.FIELDS,old_comp_fields,json.dumps(fields)))
+                result.changed=True
+        if shot.render_version!=number:
+            shot.render_version=number
+            result.changed=True
     project.validate()
     return result
