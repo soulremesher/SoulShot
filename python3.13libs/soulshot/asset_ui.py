@@ -102,9 +102,10 @@ class CharacterDialog(QtWidgets.QDialog):
 class CharactersPage(QtWidgets.QWidget):
     def __init__(self,panel):
         super().__init__();self.panel=panel;self.busy=False
-        layout=QtWidgets.QVBoxLayout(self);layout.setContentsMargins(10,12,10,10);layout.setSpacing(10)
+        self.setMinimumSize(0,0)
+        layout=QtWidgets.QVBoxLayout(self);layout.setContentsMargins(8,8,8,8);layout.setSpacing(7)
         title=QtWidgets.QLabel('Characters');ui_style.heading(title);layout.addWidget(title)
-        self.registry=QtWidgets.QTreeWidget();self.registry.setHeaderLabels(['Character','USD','Rig']);self.registry.setRootIsDecorated(False);self.registry.setMinimumHeight(110);layout.addWidget(self.registry,1)
+        self.registry=QtWidgets.QTreeWidget();self.registry.setHeaderLabels(['Character','USD','Rig']);self.registry.setRootIsDecorated(False);self.registry.setMinimumHeight(48);self.registry.setMinimumWidth(0);layout.addWidget(self.registry,1)
         header=self.registry.header()
         header.setSectionResizeMode(0,QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1,QtWidgets.QHeaderView.ResizeMode.Stretch)
@@ -123,6 +124,9 @@ class CharactersPage(QtWidgets.QWidget):
         self.registry.setUniformRowHeights(True)
         self.selection_state()
         self.registry.itemDoubleClicked.connect(lambda *_:report(self,self.edit))
+
+    def minimumSizeHint(self):
+        return QtCore.QSize(0,80)
     def selection_state(self):
         enabled=bool(self.registry.selectedItems())
         self.edit_button.setEnabled(enabled);self.remove_button.setEnabled(enabled)

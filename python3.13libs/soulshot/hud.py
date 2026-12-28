@@ -24,6 +24,7 @@ class ViewportHUD(QtWidgets.QWidget):
         super().__init__(parent_widget)
         self.setObjectName("SoulShotViewportHUD")
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         # Child widgets composite over their parent without top-level translucency flags,
         # avoiding native window surface rebuilds (white flash) on SceneViewer.qtWindow().
         self.setAutoFillBackground(False)
@@ -52,6 +53,11 @@ class ViewportHUD(QtWidgets.QWidget):
         except Exception:
             pass
 
+        # Debounce parent resize/move so the pill never ghosts over the GL/VK viewport
+        self._resize_timer = QtCore.QTimer(self)
+        self._resize_timer.setSingleShot(True)
+        self._resize_timer.timeout.connect(self._finish_resize)
+
         # Watchdog timer to ensure visibility and position inside the viewport
         self._poll_timer = QtCore.QTimer(self)
         self._poll_timer.setInterval(3000)
@@ -73,20 +79,19 @@ class ViewportHUD(QtWidgets.QWidget):
             self._cached_height = max(24, self.fontMetrics().height() + 10)
             self.setFixedHeight(self._cached_height)
         c = ui_style.colors(self)
-        bg = QtGui.QColor(c['surface_panel'])
-        bg.setAlpha(230)
+        bg = ui_style.mix(c['surface_canvas'], c['surface_panel'], 0.35)
+        bg.setAlpha(255)
         ink = ui_style.readable(bg, c['text'])
         muted = ui_style.mix(bg, ink, 0.78)
         muted.setAlpha(255)
         subtle = ui_style.mix(bg, ink, 0.65)
         subtle.setAlpha(255)
-        border = QtGui.QColor(c['border_strong'])
-        top_edge = QtGui.QColor(c['surface_top_edge'])
-        sep = QtGui.QColor(ink)
-        sep.setAlpha(75)
+        border = ui_style.mix(bg, ink, 0.22)
+        border.setAlpha(255)
+        sep = ui_style.mix(bg, ink, 0.35)
+        sep.setAlpha(255)
         self._bg_color = bg
-        self._pen_border = QtGui.QPen(border, 1.0)
-        self._pen_top_edge = QtGui.QPen(top_edge, 1.0)
+        self._border_color = border
         self._brush_bg = QtGui.QBrush(bg)
         self._pen_status_text = QtGui.QPen(muted)
         self._pen_sep = QtGui.QPen(sep)
@@ -105,6 +110,8 @@ class ViewportHUD(QtWidgets.QWidget):
 
     def _on_parent_destroyed(self):
         try:
+            if hasattr(self, '_resize_timer') and isValid(self._resize_timer) and self._resize_timer.isActive():
+                self._resize_timer.stop()
             if hasattr(self, '_poll_timer') and isValid(self._poll_timer) and self._poll_timer.isActive():
                 self._poll_timer.stop()
             h.unsubscribe(self)
@@ -117,6 +124,8 @@ class ViewportHUD(QtWidgets.QWidget):
 
     def _on_poll(self):
         if not isValid(self):
+            return
+        if hasattr(self, '_resize_timer') and isValid(self._resize_timer) and self._resize_timer.isActive():
             return
         parent = self.parentWidget()
         if parent is None or not isValid(parent):
@@ -135,12 +144,29 @@ class ViewportHUD(QtWidgets.QWidget):
             if self.isVisible():
                 self.hide()
 
+    def _finish_resize(self):
+        if not isValid(self) or self._data is None:
+            return
+        parent = self.parentWidget()
+        if parent is None or not isValid(parent) or not parent.isVisible():
+            return
+        self._update_position()
+        self.show()
+        self.raise_()
+        self.update()
+
     def eventFilter(self, watched, event):
         if not isValid(self):
             return False
         t = event.type()
         if t in (QtCore.QEvent.Type.Move, QtCore.QEvent.Type.Resize):
-            self._update_position()
+            if self.isVisible():
+                old_rect = QtCore.QRect(self.geometry())
+                self.hide()
+                if watched is not None and isValid(watched):
+                    watched.update(old_rect)
+            if self._data is not None:
+                self._resize_timer.start(110)
         elif t == QtCore.QEvent.Type.Hide:
             self.hide()
         elif t == QtCore.QEvent.Type.Show:
@@ -188,7 +214,7 @@ class ViewportHUD(QtWidgets.QWidget):
         bitmap = QtGui.QBitmap(w, h)
         bitmap.fill(QtCore.Qt.GlobalColor.color0)
         painter = QtGui.QPainter(bitmap)
-        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, False)
         painter.setPen(QtCore.Qt.PenStyle.NoPen)
         painter.setBrush(QtCore.Qt.GlobalColor.color1)
         radius = h / 2.0
@@ -220,7 +246,10 @@ class ViewportHUD(QtWidgets.QWidget):
         local_y = max(10, ph - self._cached_height - 24)
         g = self.geometry()
         if g.x() != local_x or g.y() != local_y or g.width() != self._cached_width or g.height() != self._cached_height:
+            old_rect = QtCore.QRect(g) if self.isVisible() else None
             self.setGeometry(local_x, local_y, self._cached_width, self._cached_height)
+            if old_rect is not None:
+                parent.update(old_rect)
 
     def refresh(self):
         if not isValid(self):
@@ -283,16 +312,17 @@ class ViewportHUD(QtWidgets.QWidget):
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QtGui.QPainter.RenderHint.TextAntialiasing, True)
 
-        rect = QtCore.QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
-        radius = rect.height() / 2.0
-
-        # Background rounded pill with subtle studio border & top-edge highlight
-        painter.setPen(self._pen_border)
+        # Fill edge-to-edge opaquely so no stale GPU/backing pixels bleed through the mask.
+        painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_Source)
+        painter.fillRect(self.rect(), self._border_color)
+        painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_SourceOver)
+        inner = QtCore.QRectF(1.0, 1.0, max(0.0, self.width() - 2.0), max(0.0, self.height() - 2.0))
+        inner_r = inner.height() / 2.0
+        painter.setPen(QtCore.Qt.PenStyle.NoPen)
         painter.setBrush(self._brush_bg)
-        painter.drawRoundedRect(rect, radius, radius)
-        if hasattr(self, '_pen_top_edge'):
-            painter.setPen(self._pen_top_edge)
-            painter.drawLine(QtCore.QPointF(radius, 1.25), QtCore.QPointF(rect.right() - radius, 1.25))
+        painter.drawRoundedRect(inner, inner_r, inner_r)
+
+        rect = QtCore.QRectF(0.0, 0.0, float(self.width()), float(self.height()))
 
         fm = self.fontMetrics()
         bfm = QtGui.QFontMetrics(self._bold_font)
@@ -359,6 +389,8 @@ class ViewportHUD(QtWidgets.QWidget):
         except Exception:
             pass
         try:
+            if hasattr(self, '_resize_timer') and isValid(self._resize_timer) and self._resize_timer.isActive():
+                self._resize_timer.stop()
             if hasattr(self, '_poll_timer') and isValid(self._poll_timer) and self._poll_timer.isActive():
                 self._poll_timer.stop()
             h.unsubscribe(self)

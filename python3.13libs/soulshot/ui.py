@@ -1236,35 +1236,105 @@ class AOVDialog(QtWidgets.QDialog):
         self.accept()
 
 
+class _FlexibleScrollArea(QtWidgets.QScrollArea):
+    """Scrollable sidebar page that lets short docks shrink freely."""
+    def __init__(self, content, parent=None):
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setMinimumSize(0, 0)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Expanding)
+        self.setWidget(content)
+
+    def minimumSizeHint(self):
+        return QtCore.QSize(0, 48)
+
+
+class _SidebarSplitterHandle(QtWidgets.QSplitterHandle):
+    def __init__(self, orientation, parent):
+        super().__init__(orientation, parent)
+        self.setMouseTracking(True)
+        self._hovered = False
+        self.setToolTip('Drag to resize sidebar — double-click to collapse or expand')
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        splitter = self.splitter()
+        if hasattr(splitter, 'toggle_sidebar'):
+            splitter.toggle_sidebar()
+        event.accept()
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+        c = ui_style.colors(self)
+        grip_h = min(36, max(16, self.height() // 5))
+        rect = QtCore.QRectF((self.width() - 3.0) / 2.0, (self.height() - grip_h) / 2.0, 3.0, float(grip_h))
+        painter.setPen(QtCore.Qt.PenStyle.NoPen)
+        painter.setBrush(c['accent'] if self._hovered else c['border_strong'])
+        painter.drawRoundedRect(rect, 1.5, 1.5)
+
+
+class _SidebarSplitter(QtWidgets.QSplitter):
+    def createHandle(self):
+        return _SidebarSplitterHandle(self.orientation(), self)
+
+    def toggle_sidebar(self):
+        sizes = self.sizes()
+        if len(sizes) < 2:
+            return
+        if sizes[1] > 0:
+            self._saved_sidebar_width = sizes[1]
+            self.setSizes([sum(sizes), 0])
+        else:
+            target = getattr(self, '_saved_sidebar_width', None) or getattr(self, '_default_sidebar_width', 280)
+            total = max(sum(sizes), target + 200)
+            self.setSizes([max(140, total - target), target])
+
+
 class Panel(QtWidgets.QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setProperty('soulshot_panel', True)
+        self.setMinimumSize(0, 0)
         self._refreshing = False
         from .shortcuts import install
         install()
         from .hud import install as install_hud
         install_hud()
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(10,10,10,10)
-        self.splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
-        self.splitter.setChildrenCollapsible(False)
+        layout.setContentsMargins(8,8,8,8)
+        self.splitter = _SidebarSplitter(QtCore.Qt.Orientation.Horizontal)
+        self.splitter.setHandleWidth(8)
         layout.addWidget(self.splitter)
         self._editing_checks = False
         self._refresh_pending = False
         sidebar = QtWidgets.QWidget()
-        sidebar.setMinimumWidth(230)
+        sidebar.setMinimumSize(0, 0)
         side = QtWidgets.QVBoxLayout(sidebar)
-        side.setContentsMargins(6,0,0,0)
-        side.setSpacing(8)
+        side.setContentsMargins(2,0,0,0)
+        side.setSpacing(6)
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.setTabBar(ui_style.MinimalTabBar(self.tabs))
+        self.tabs.setMinimumSize(0, 0)
+        self.tabs.setUsesScrollButtons(True)
         side.addWidget(self.tabs,1)
         scene_page = QtWidgets.QWidget()
         scene = QtWidgets.QVBoxLayout(scene_page)
-        scene.setContentsMargins(10,12,10,10)
-        scene.setSpacing(10)
-        self.tabs.addTab(scene_page,'Scene')
+        scene.setContentsMargins(8,8,8,8)
+        scene.setSpacing(7)
+        self.tabs.addTab(_FlexibleScrollArea(scene_page),'Scene')
         self.scene_name = QtWidgets.QLabel('Not initialized')
         self.scene_name.setWordWrap(True)
         ui_style.heading(self.scene_name)
@@ -1273,11 +1343,10 @@ class Panel(QtWidgets.QWidget):
         ui_style.primary(self.initialize_button,hero=True)
         self.scene_menu = button('Scene settings...',self.scene_settings,scene)
         ui_style.contrast(self.scene_menu)
-        self.scene_menu.setMinimumHeight(max(self.initialize_button.minimumHeight(), self.initialize_button.sizeHint().height()))
         maintenance = self.maintenance = QtWidgets.QGroupBox('Scene tools')
         tools = QtWidgets.QVBoxLayout(maintenance)
-        tools.setContentsMargins(10,10,10,10)
-        tools.setSpacing(8)
+        tools.setContentsMargins(8,8,8,8)
+        tools.setSpacing(6)
         button('Update',self.update_pipeline,tools)
         button('Export FBX cameras...',self.export_fbx_cameras,tools)
         button('Validate scene',self.validate,tools)
@@ -1288,9 +1357,9 @@ class Panel(QtWidgets.QWidget):
         self.delete_project_button.setToolTip('Reset SoulShot initialization and metadata. Keeps all nodes, connections and files.')
         self.shot_controls = QtWidgets.QWidget()
         controls = QtWidgets.QVBoxLayout(self.shot_controls)
-        controls.setContentsMargins(10,12,10,10)
-        controls.setSpacing(10)
-        self.tabs.addTab(self.shot_controls,'Shots')
+        controls.setContentsMargins(8,8,8,8)
+        controls.setSpacing(7)
+        self.tabs.addTab(_FlexibleScrollArea(self.shot_controls),'Shots')
         shots_heading = QtWidgets.QLabel('Shots');ui_style.heading(shots_heading);controls.addWidget(shots_heading)
         controls.addWidget(QtWidgets.QLabel('Active shot'))
         activebar = QtWidgets.QHBoxLayout()
@@ -1341,7 +1410,7 @@ class Panel(QtWidgets.QWidget):
             self.table.header().setSectionResizeMode(c,QtWidgets.QHeaderView.ResizeMode.Fixed)
             self.table.setColumnWidth(c,width)
         self.table.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,QtWidgets.QSizePolicy.Policy.Expanding)
-        self.table.setMinimumWidth(240)
+        self.table.setMinimumSize(140,0)
         self.splitter.addWidget(self.table)
         add_button=button('Add shot',self.add_shot,controls)
         ui_style.primary(add_button,hero=True)
@@ -1360,9 +1429,9 @@ class Panel(QtWidgets.QWidget):
         controls.addWidget(self.show_omitted)
         batch_page = QtWidgets.QWidget()
         bl = QtWidgets.QVBoxLayout(batch_page)
-        bl.setContentsMargins(10,12,10,10)
-        bl.setSpacing(10)
-        self.tabs.addTab(batch_page,'Batch')
+        bl.setContentsMargins(8,8,8,8)
+        bl.setSpacing(7)
+        self.tabs.addTab(_FlexibleScrollArea(batch_page),'Batch')
         batch_heading = QtWidgets.QLabel('Batch');ui_style.heading(batch_heading);bl.addWidget(batch_heading)
         render_row=QtWidgets.QHBoxLayout()
         render_row.addWidget(QtWidgets.QLabel('Render mode'))
@@ -1412,6 +1481,8 @@ class Panel(QtWidgets.QWidget):
         side.addWidget(self.message)
         self._sidebar=sidebar
         self.splitter.addWidget(sidebar)
+        self.splitter.setCollapsible(0,False)
+        self.splitter.setCollapsible(1,True)
         self.splitter.setStretchFactor(0,1)
         self.splitter.setStretchFactor(1,0)
         # Size to the native tab labels, not the largest page's sizeHint.
@@ -1434,10 +1505,12 @@ class Panel(QtWidgets.QWidget):
         self.refresh()
 
     def _sync_sidebar_width(self):
-        sidebar_width=max(250,self.tabs.tabBar().sizeHint().width()+24)
-        self._sidebar.setMinimumWidth(sidebar_width)
+        ideal=max(250,self.tabs.tabBar().sizeHint().width()+24)
+        self._sidebar_ideal_width=ideal
+        self.splitter._default_sidebar_width=ideal
+        self._sidebar.setMinimumWidth(0)
         self._sidebar.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred,QtWidgets.QSizePolicy.Policy.Expanding)
-        return sidebar_width
+        return ideal
 
     def theme_changed(self):
         if not isValid(self):
